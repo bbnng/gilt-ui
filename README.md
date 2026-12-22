@@ -31,9 +31,10 @@ installed, its editor becomes a step of character creation.
 
 ## Installing
 
-Copy the mod folder `giltui` into `Bin\loader\blse\mods` in your game folder (the one with `Vampire.exe`).
+Download the zip from the [releases page](https://github.com/bbnng/gilt-ui/releases) and extract it into your game folder
+(the one with `Vampire.exe`).
 
-To remove it, delete that folder. Your saves keep working without it.
+To remove it, delete `Bin\loader\blse\mods\giltui`. Your saves keep working without it.
 
 ## Settings
 
@@ -68,6 +69,7 @@ tests can read the game's own data files: set `GILTUI_VTMB_UP_DIR` to your `Unof
 | `include/blse_api.h` | BLSE's plugin header (from BLSE) |
 | `mod/giltui/` | The mod folder as it is installed |
 | `tests/` | Offline tests |
+| `tools/package_release.py` | Makes the release zip (used by the GitHub workflow) |
 
 ## AI disclosure
 

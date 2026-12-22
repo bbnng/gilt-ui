@@ -1,5 +1,6 @@
 # Build output (build.cmd)
 build/
+dist/
 mod/giltui/blse/plugins/
 *.obj
 *.res
