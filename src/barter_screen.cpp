@@ -178,11 +178,8 @@ void BarterScreen::set_player_name(const std::string& name) {
     if (!name.empty()) player_name_ = name;
 }
 
-void BarterScreen::play_sound(const char* wav) const {
-    if (preview_mode_ || !host_ || !wav || !wav[0]) return;
-    if (BLSE_HOST_HAS(host_, play_ui_sound) && host_->play_ui_sound) {
-        host_->play_ui_sound(host_->context, wav, 0.55f, 100);
-    }
+void BarterScreen::play_sound(UiSound sound) const {
+    if (!preview_mode_) play_ui(host_, sound);
 }
 
 void BarterScreen::sync_hover_key_blocks(bool block) {
@@ -493,7 +490,7 @@ void BarterScreen::sync_state(const BLSE_BarterState& st) {
         const bool silent_quick_op = (pend == PendingHoverOp::TakeSelected || pend == PendingHoverOp::TakeAll);
         if (!silent_quick_op) {
             acquire_session(is_fullscreen_mode());
-            play_sound("interface/bubble_click_on.wav");
+            play_sound(UiSound::Open);
         }
         rebuild_rows();
 
@@ -657,7 +654,7 @@ void BarterScreen::set_selling(bool sell) {
     search_dirty_override_ = true;
     clear_3d_scene();
     rebuild_rows();
-    play_sound("interface/highlight_sound.wav");
+    play_sound(UiSound::Page);
 }
 
 void BarterScreen::set_loot_search_expanded(bool expanded) {
@@ -678,7 +675,7 @@ void BarterScreen::set_loot_search_expanded(bool expanded) {
     if (expanded && !session_acquired_) acquire_session(true);
     else if (session_acquired_) sync_blur(is_fullscreen_mode());
     rebuild_rows();
-    play_sound("interface/highlight_sound.wav");
+    play_sound(UiSound::Page);
 }
 
 void BarterScreen::set_category(ItemCategory cat) {
@@ -898,7 +895,7 @@ void BarterScreen::execute_trade_selected() {
         }
         feedback_is_error_ = true;
         feedback_timer_ = 3.0f;
-        play_sound("interface/error.wav");
+        play_sound(UiSound::Denied);
         return;
     }
 
@@ -924,7 +921,7 @@ void BarterScreen::execute_trade_selected() {
     }
     feedback_is_error_ = false;
     feedback_timer_ = 2.4f;
-    play_sound("interface/bubble_click_on.wav");
+    play_sound(is_loot ? UiSound::Item : UiSound::Coins);
 }
 
 void BarterScreen::begin_take_all() {
@@ -991,7 +988,7 @@ void BarterScreen::step_take_all(float dt) {
             feedback_msg_ = "You cannot carry any more of the remaining items.";
             feedback_is_error_ = true;
             feedback_timer_ = 2.6f;
-            play_sound("interface/error.wav");
+            play_sound(UiSound::Denied);
         }
         if (!session_acquired_ && !loot_search_expanded_ && !auto_close_armed_) {
             quick_take_hold_target_ = target_entity_;
@@ -1002,7 +999,10 @@ void BarterScreen::step_take_all(float dt) {
         return;
     }
     if (run_action_) run_action_(BLSE_BARTER_ACTION_TAKE, target_ent);
-    play_sound("interface/bubble_click_on.wav");
+    if (clock_ - take_all_sound_ > 0.2f || clock_ < take_all_sound_) { // not one sound over the other
+        play_sound(UiSound::Item);
+        take_all_sound_ = clock_;
+    }
     take_all_cooldown_ = 0.085f; // paced so VTMB server processes stacked items cleanly in split mode
 }
 
@@ -1017,13 +1017,13 @@ void BarterScreen::on_key_down(const char* key_name, const char* context) {
             if (selected_ > 0) {
                 --selected_;
                 if (selected_ < scroll_) scroll_ = selected_;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
         } else if (k == "mwheeldown") {
             if (selected_ + 1 < static_cast<int>(rows_.size())) {
                 ++selected_;
                 if (selected_ >= scroll_ + kQuickLootVisibleRows) scroll_ = selected_ - kQuickLootVisibleRows + 1;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
         } else if (k == "e") {
             // Native +use is about to open the container; remember the highlighted item for instant Quick Take
@@ -1065,7 +1065,7 @@ void BarterScreen::on_key_down(const char* key_name, const char* context) {
             return;
         }
         take_all_active_ = false;
-        play_sound("interface/bubble_click_off.wav");
+        play_sound(UiSound::Close);
         if (run_action_) run_action_(BLSE_BARTER_ACTION_CLOSE, 0);
         return;
     }
@@ -1078,13 +1078,13 @@ void BarterScreen::on_key_down(const char* key_name, const char* context) {
             if (selected_ > 0) {
                 --selected_;
                 if (selected_ < scroll_) scroll_ = selected_;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
         } else if (k == "s" || k == "downarrow") {
             if (selected_ + 1 < static_cast<int>(rows_.size())) {
                 ++selected_;
                 if (selected_ >= scroll_ + kQuickLootVisibleRows) scroll_ = selected_ - kQuickLootVisibleRows + 1;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
         } else if (k == "e" || k == "enter" || k == "kp_enter" || k == "space") {
             execute_trade_selected();
@@ -1117,14 +1117,14 @@ void BarterScreen::on_key_down(const char* key_name, const char* context) {
         if (selected_ > 0) {
             --selected_;
             if (selected_ < scroll_) scroll_ = selected_;
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         }
     } else if (k == "s" || k == "downarrow") {
         const int vis_rows = visible_row_limit();
         if (selected_ + 1 < static_cast<int>(rows_.size())) {
             ++selected_;
             if (selected_ >= scroll_ + vis_rows) scroll_ = selected_ - vis_rows + 1;
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         }
     } else if (k == "pgup") {
         selected_ = std::max(0, selected_ - 8);
@@ -1136,11 +1136,11 @@ void BarterScreen::on_key_down(const char* key_name, const char* context) {
     } else if (k == "a" || k == "leftarrow") {
         const int n = static_cast<int>(ItemCategory::Count);
         set_category(static_cast<ItemCategory>((static_cast<int>(category_) + n - 1) % n));
-        play_sound("interface/highlight_sound.wav");
+        play_sound(UiSound::Page);
     } else if (k == "d" || k == "rightarrow") {
         const int n = static_cast<int>(ItemCategory::Count);
         set_category(static_cast<ItemCategory>((static_cast<int>(category_) + 1) % n));
-        play_sound("interface/highlight_sound.wav");
+        play_sound(UiSound::Page);
     } else if (k == "e" || k == "enter" || k == "kp_enter" || k == "space") {
         execute_trade_selected();
     }
@@ -1161,7 +1161,7 @@ void BarterScreen::on_hud_click(const char* id, const char* button, float x, flo
                 selected_ = std::clamp(selected_ + delta, 0, static_cast<int>(rows_.size()) - 1);
                 if (selected_ < scroll_) scroll_ = selected_;
                 if (selected_ >= scroll_ + kQuickLootVisibleRows) scroll_ = selected_ - kQuickLootVisibleRows + 1;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
             return;
         }
@@ -1185,7 +1185,7 @@ void BarterScreen::on_hud_click(const char* id, const char* button, float x, flo
 
     if (btn == "mouse2" && is_quickloot()) {
         take_all_active_ = false;
-        play_sound("interface/bubble_click_off.wav");
+        play_sound(UiSound::Close);
         if (run_action_) run_action_(BLSE_BARTER_ACTION_CLOSE, 0);
         return;
     }
@@ -1198,7 +1198,7 @@ void BarterScreen::on_hud_click(const char* id, const char* button, float x, flo
         if (eid == "ql.act.srch") { set_loot_search_expanded(true); return; }
         if (eid == "ql.act.exit") {
             take_all_active_ = false;
-            play_sound("interface/bubble_click_off.wav");
+            play_sound(UiSound::Close);
             if (run_action_) run_action_(BLSE_BARTER_ACTION_CLOSE, 0);
             return;
         }
@@ -1229,7 +1229,7 @@ void BarterScreen::on_hud_click(const char* id, const char* button, float x, flo
     if (eid == "br.act.sw") { set_selling(!selling_); return; }
     if (eid == "br.act.exit") {
         take_all_active_ = false;
-        play_sound("interface/bubble_click_off.wav");
+        play_sound(UiSound::Close);
         if (run_action_) run_action_(BLSE_BARTER_ACTION_CLOSE, 0);
         return;
     }
@@ -1239,7 +1239,7 @@ void BarterScreen::on_hud_click(const char* id, const char* button, float x, flo
         const int c = std::atoi(eid.c_str() + 7);
         if (c >= 0 && c < static_cast<int>(ItemCategory::Count)) {
             set_category(static_cast<ItemCategory>(c));
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         }
         return;
     }
@@ -1250,7 +1250,7 @@ void BarterScreen::on_hud_click(const char* id, const char* button, float x, flo
             if (sort_col_ == sc) sort_asc_ = !sort_asc_;
             else { sort_col_ = sc; sort_asc_ = (sc == SortColumn::Name || sc == SortColumn::Type); }
             rebuild_rows();
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         }
         return;
     }
@@ -1275,7 +1275,7 @@ void BarterScreen::on_hud_hover(const char* id) {
         const int idx = scroll_ + slot;
         if (idx >= 0 && idx < static_cast<int>(rows_.size()) && idx != selected_) {
             selected_ = idx;
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         }
     }
 }
@@ -1473,7 +1473,7 @@ void BarterScreen::update_and_draw(UiCanvas& canvas, float dt) {
                 feedback_msg_ = "Could not carry this item.";
                 feedback_is_error_ = true;
                 feedback_timer_ = 2.4f;
-                play_sound("interface/error.wav");
+                play_sound(UiSound::Denied);
             }
             if (run_action_) run_action_(BLSE_BARTER_ACTION_CLOSE, 0);
             if (quick_take_hold_timer_ <= 0.0f || rows_.empty()) return;

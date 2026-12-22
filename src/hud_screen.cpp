@@ -573,7 +573,7 @@ void HudScreen::update_and_draw(UiCanvas& canvas, const HudSnapshot& live_snap, 
         pickup_alpha_ = exp_lerp(pickup_alpha_, 0.0f, pickup_blocked ? 24.0f : 11.0f, dt);
         if (pickup_alpha_ < 0.005f) {
             pickup_alpha_ = 0.0f;
-            pickup_shown_ = PickupPromptView{};
+            if (pickup_shown_.active) pickup_shown_ = PickupPromptView{};
         }
     }
 

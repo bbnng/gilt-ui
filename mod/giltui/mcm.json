@@ -1,6 +1,6 @@
 {
   "name": "GiltUI",
-  "version": "1.0",
+  "version": "1.1",
   "author": "bbnng",
   "description": "Gothic anti-aliased UI overhaul for Vampire: The Masquerade - Bloodlines.",
   "ini": "giltui.ini",
@@ -230,6 +230,18 @@
           "description": "Dropped items land on the ground in front of you. Off: as in the original game, they start at your feet and often shoot up into the air."
         },
 
+        { "type": "header", "label": "Camera", "column": 0 },
+        {
+          "type": "toggle", "section": "Gameplay", "key": "head_bob",
+          "label": "Head Bob", "default": "0",
+          "description": "In first person, the view and your hands move with every step while you walk, run or sprint (also with a sprint mod). Replaces the game's own slow up and down. Needs BLSE 0.8.1."
+        },
+        {
+          "type": "slider", "section": "Gameplay", "key": "head_bob_strength",
+          "label": "Head Bob Strength", "min": 0.25, "max": 2.0, "step": 0.05, "decimals": 2, "suffix": "x", "default": "1.00",
+          "description": "How far the view moves with each step."
+        },
+
         { "type": "header", "label": "Weapons", "column": 1 },
         {
           "type": "toggle", "section": "MAIN", "key": "bStackableWeapons",
@@ -283,6 +295,13 @@
           "type": "toggle", "section": "HUD", "key": "status_widgets",
           "label": "Status Effect Widgets", "default": "0",
           "description": "Experimental: displays SkyUI-style duration icons along the right edge of the screen for Strength, Dexterity, Stamina, Charisma, Wits, and Healing Rate. Text status notices can be toggled separately under Interface."
+        },
+
+        { "type": "header", "label": "Character Sheet", "column": 0 },
+        {
+          "type": "toggle", "section": "Menu", "key": "stained_glass_sheet",
+          "label": "Stained-Glass Character Sheet", "default": "0",
+          "description": "Early prototype: unfinished, and not recommended for normal play yet. Turns the character sheet into a stained-glass window in which every point you buy lights up a pane. Hold Alt on the sheet for a plain list. Needs BLSE 0.8.1."
         },
 
         { "type": "header", "label": "Console", "column": 1 },

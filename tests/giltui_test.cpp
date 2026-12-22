@@ -1,3 +1,5 @@
+#include "head_bob.h"
+#include "rose_art.h"
 #include "dialog_box.h"
 #include "console_screen.h"
 #include "creation.h"
@@ -64,6 +66,8 @@ struct RecordedEl {
     int order = 0;
     bool in_menus = false;
     bool clickable = false;
+    float arc_r = 0.0f, arc_a = 0.0f, arc_s = 0.0f;
+    int arc_in = 0;
 };
 
 struct MockHostState {
@@ -73,7 +77,7 @@ struct MockHostState {
     int poly_calls = 0;
     int circle_calls = 0;
     int ring_calls = 0;
-    int sprite_calls = 0;
+    int sprite_calls = 0, refused_sprites = 0;
     int remove_calls = 0;
     int measure_calls = 0;
     bool refuse_boxes = false; // like BLSE when its element table is full
@@ -89,6 +93,7 @@ struct MockHostState {
     std::vector<std::pair<std::string, std::vector<uint8_t>>> sent_packets;
     std::map<std::string, std::string> save_records;
     std::string mock_player_name;
+    std::vector<std::string> sounds;
 };
 
 MockHostState* ms(void* ctx) { return static_cast<MockHostState*>(ctx); }
@@ -147,7 +152,13 @@ int BLSE_CALL mock_hud_ring(void* ctx, const char* id, float cx, float cy, float
 }
 int BLSE_CALL mock_hud_sprite(void* ctx, const char* id, const char* path, float x, float y, float w, float h, uint32_t col) {
     auto* m = ms(ctx); ++m->sprite_calls;
+    if (!(x >= 0.0f && x <= 1.0f && y >= 0.0f && y <= 1.0f && w > 0.0f && w <= 1.0f && h > 0.0f && h <= 1.0f)) { // BLSE refuses these
+        std::printf("sprite %s refused: %.3f %.3f %.3f %.3f\n", id, x, y, w, h);
+        ++m->refused_sprites;
+        return 0;
+    }
     auto& e = get_el(m, id);
+    if (e.kind != "sprite" || e.path != (path ? path : "")) { e.u0 = e.v0 = 0.0f; e.u1 = e.v1 = 1.0f; } // as BLSE does
     e.kind = "sprite"; e.path = path ? path : ""; e.x = x; e.y = y; e.w = w; e.h = h; e.color = col;
     return 1;
 }
@@ -261,6 +272,13 @@ int BLSE_CALL mock_split_send(void* ctx, const char* topic, const void* payload,
     return 1;
 }
 
+int BLSE_CALL mock_hud_text_arc(void* ctx, const char* id, float radius, float angle, float spacing, int flags) {
+    auto* m = ms(ctx); auto it = m->elements.find(id);
+    if (it == m->elements.end() || it->second.kind != "text") return 0;
+    it->second.arc_r = radius; it->second.arc_a = angle; it->second.arc_s = spacing; it->second.arc_in = flags; return 1;
+}
+int BLSE_CALL mock_play_ui_sound(void* ctx, const char* file, float, int) { ms(ctx)->sounds.emplace_back(file); return 1; }
+
 int BLSE_CALL mock_player_name_fn(void* ctx, char* buf, size_t cap, size_t* size) {
     auto* m = ms(ctx);
     if (!m || m->mock_player_name.empty()) {
@@ -313,6 +331,8 @@ BLSE_HostAPI make_mock_host(MockHostState& state) {
     h.save_get_versioned = mock_save_get_versioned;
     h.split_linked = mock_split_linked;
     h.split_send = mock_split_send;
+    h.play_ui_sound = mock_play_ui_sound;
+    h.hud_text_arc = mock_hud_text_arc;
     return h;
 }
 
@@ -358,12 +378,13 @@ void dump_elements_json(const MockHostState& m, const char* filename) {
               << ",\"a0\":" << e.a0 << ",\"a1\":" << e.a1;
         } else if (e.kind == "sprite") {
             f << ",\"path\":\"" << json_esc(e.path) << "\",\"x\":" << e.x << ",\"y\":" << e.y << ",\"w\":" << e.w << ",\"h\":" << e.h
-              << ",\"uv\":[" << e.u0 << "," << e.v0 << "," << e.u1 << "," << e.v1 << "]";
+              << ",\"uv\":[" << e.u0 << "," << e.v0 << "," << e.u1 << "," << e.v1 << "],\"rot\":" << e.rot;
         } else if (e.kind == "text") {
             f << ",\"text\":\"" << json_esc(e.text) << "\",\"x\":" << e.x << ",\"y\":" << e.y << ",\"size\":" << e.size
               << ",\"face\":\"" << json_esc(e.face) << "\",\"weight\":" << e.weight << ",\"flags\":" << e.flags
               << ",\"align\":" << e.align << ",\"valign\":" << e.valign
               << ",\"wrap_w\":" << e.wrap_w << ",\"ls\":" << e.line_spacing;
+            if (e.arc_r > 0.0f) f << ",\"arc\":[" << e.arc_r << "," << e.arc_a << "," << e.arc_s << "," << e.arc_in << "]";
         } else if (e.kind == "input") {
             f << ",\"x\":" << e.x << ",\"y\":" << e.y << ",\"w\":" << e.w << ",\"h\":" << e.h
               << ",\"size\":" << e.size << ",\"tc\":" << e.text_color
@@ -373,6 +394,47 @@ void dump_elements_json(const MockHostState& m, const char* filename) {
         f << "}";
     }
     f << "\n]\n";
+}
+
+// Head bob: still when standing, held while paused, in step with the speed, and never far.
+void test_head_bob() {
+    giltui::HeadBob bob;
+    giltui::HeadBob::Shift s{};
+    auto run = [&](float seconds, float speed, bool ground = true) {
+        float low = 0.0f, high = 0.0f, side = 0.0f, jump = 0.0f, last = s.move[2];
+        int dips = 0;
+        bool falling = false;
+        const int n = static_cast<int>(seconds * 144.0f);
+        for (int i = 0; i < n; ++i) {
+            bob.update(1.0f / 144.0f, speed, ground, false, 1.0f, s);
+            low = std::min(low, s.move[2]); high = std::max(high, s.move[2]);
+            side = std::max(side, std::fabs(s.move[1]));
+            jump = std::max(jump, std::fabs(s.move[2] - last));
+            if (s.move[2] < last) falling = true;
+            else if (falling && s.move[2] < -0.05f) { ++dips; falling = false; }
+            last = s.move[2];
+        }
+        struct R { float low, high, side, jump; int dips; };
+        return R{low, high, side, jump, dips};
+    };
+    CHECK(!bob.update(0.01f, 0.0f, true, false, 1.0f, s) && s.move[2] == 0.0f);
+    run(1.0f, 100.0f);
+    const auto walk = run(4.0f, 100.0f);
+    run(1.0f, 225.0f);
+    const auto jog = run(4.0f, 225.0f);
+    run(1.0f, 360.0f);
+    const auto sprint = run(4.0f, 360.0f);
+    CHECK(walk.high > 0.3f && walk.high < jog.high && jog.high < sprint.high && sprint.high < 2.05f && sprint.low > -2.05f);
+    CHECK(walk.dips >= 8 && walk.dips <= 11 && jog.dips > walk.dips && sprint.dips > jog.dips && sprint.dips <= 17); // in 4 seconds
+    CHECK(sprint.jump < 0.4f && walk.side > 0.2f && sprint.side < 1.5f);  // no jumps from one frame to the next
+    const giltui::HeadBob::Shift held = s;
+    for (int i = 0; i < 100; ++i) CHECK(bob.update(0.0f, 360.0f, true, false, 1.0f, s)); // paused: the view stays where it is
+    CHECK(std::fabs(held.move[2] - s.move[2]) < 1e-5f && std::fabs(held.turn[2] - s.turn[2]) < 1e-5f);
+    run(0.15f, 360.0f, false);
+    CHECK(std::fabs(s.move[2]) < std::fabs(sprint.high));                 // in the air it fades
+    run(1.5f, 0.0f);
+    CHECK(!bob.update(0.01f, 0.0f, true, false, 1.0f, s) && s.move[1] == 0.0f && s.turn[2] == 0.0f);
+    CHECK(!bob.update(0.01f, std::nanf(""), true, false, 1.0f, s));
 }
 
 void test_theme_and_icons() {
@@ -394,6 +456,17 @@ void test_parsers_and_split() {
     // An empty weapon field keeps the weapon class (the window process reads it from BLSE)
     std::snprintf(snap.weapon_class, sizeof(snap.weapon_class), "%s", "item_w_knife");
     CHECK(giltui::parse_poll_line("85\t100\t7\t10\t8\t1\t12\t250\t6\t30\t\tcelerity\t3", snap));
+    { // The short poll: the vitals, and nothing else changes.
+        giltui::HudSnapshot before = snap;
+        CHECK(giltui::parse_poll_line("60\t110\t5\t15\t7\t2\t20\t300", snap));
+        CHECK(snap.health == 60 && snap.max_health == 110 && snap.blood == 5 && snap.max_blood == 15 && snap.humanity == 7 &&
+              snap.masquerade_violations == 2 && snap.xp == 20 && snap.money == 300);
+        CHECK(snap.ammo_clip == before.ammo_clip && snap.ammo_reserve == before.ammo_reserve &&
+              std::strcmp(snap.weapon_class, before.weapon_class) == 0 && std::strcmp(snap.active_disc, before.active_disc) == 0 &&
+              snap.active_disc_level == before.active_disc_level);
+        CHECK(!giltui::parse_poll_line("60\t110\t5\t15\t7\t2\t20", snap) && !giltui::parse_poll_line("60\t110\t5\t15\t7\t2\t20\t300\t6", snap));
+        snap = before;
+    }
     CHECK(std::strcmp(snap.weapon_class, "item_w_knife") == 0);
 
     // Discipline durations from stats.txt
@@ -883,6 +956,193 @@ void populate_test_menu_data(giltui::MenuCatalog& catalog, giltui::MenuSnapshot&
     }
 }
 
+// The stained-glass character sheet: what is lit, what can be selected and how, and that it stays off.
+int g_alt_held = 0;
+int BLSE_CALL mock_alt_state(void*, const char* key) { return key && std::strcmp(key, "ALT") == 0 ? g_alt_held : 0; }
+
+// The screens play the game's own clicks.
+void test_ui_sounds(const giltui::UiViewport& vp) {
+    MockHostState mock;
+    BLSE_HostAPI host = make_mock_host(mock);
+    giltui::UiCanvas canvas;
+    canvas.attach(&host);
+    giltui::MenuSuite menu;
+    menu.init(&host, nullptr, nullptr);
+    menu.set_rose_sheet(true);
+    giltui::MenuSnapshot s{};
+    std::strncpy(s.char_name, "Unnamed", sizeof(s.char_name) - 1);
+    std::fill(std::begin(s.attributes), std::end(s.attributes), static_cast<uint8_t>(1));
+    auto run = [&](float seconds) {
+        for (int i = 0; i < static_cast<int>(seconds * 60.0f); ++i) {
+            canvas.begin_frame(vp);
+            menu.update_and_draw(canvas, 1.0f / 60.0f);
+            canvas.end_frame();
+        }
+    };
+    using Sounds = std::vector<std::string>;
+    menu.open(giltui::MenuTab::Character);
+    menu.apply_snapshot(s);
+    run(4.0f);
+    CHECK((mock.sounds == Sounds{giltui::kClickOn}));
+    menu.on_key_down("w", "game");
+    menu.on_key_down("l", "game");
+    run(0.5f);
+    menu.close();
+    CHECK((mock.sounds == Sounds{giltui::kClickOn, giltui::kHighlight, giltui::kHighlight, giltui::kClickOff}));
+}
+
+void test_rose_sheet(const giltui::UiViewport& vp) {
+    using Kind = giltui::RoseSheet::Kind;
+    MockHostState mock;
+    BLSE_HostAPI host = make_mock_host(mock);
+    host.key_state = mock_alt_state;
+    host.context = &mock;
+    giltui::UiCanvas canvas;
+    canvas.attach(&host);
+    giltui::MenuSuite menu;
+    menu.init(&host, nullptr, nullptr);
+    giltui::MenuSnapshot s{};
+    std::unordered_map<std::string, std::vector<int>> no_history;
+    populate_test_menu_data(menu.catalog(), s, no_history); // the texts
+    s = giltui::MenuSnapshot{};
+    const char* env_dir = std::getenv("GILTUI_VTMB_UP_DIR");
+    std::string docs, root = (env_dir && env_dir[0])
+        ? std::string(env_dir)
+        : std::string();
+    if (!root.empty() && root.back() != '/' && root.back() != '\\') root.push_back('/');
+    if (read_test_disk_file(root + "vdata/system/clandoc000.txt", docs)) {
+        menu.catalog().parse_clan_docs(docs.c_str());
+        CHECK(menu.catalog().clan_text("Toreador").find("Toreador") == 0 && menu.catalog().clan_text("brujah").size() > 100);
+    }
+    menu.catalog().parse_clan_docs("\"Name\" \"Salubri \"\n\"Description\" \"Healers.\"\n");
+    CHECK(menu.catalog().clan_text("Salubri") == "Healers." && menu.catalog().clan_text("nobody").empty());
+    std::strncpy(s.char_name, "Unnamed", sizeof(s.char_name) - 1);
+    s.clan_id = 6;
+    std::strncpy(s.clan_name, "Toreador", sizeof(s.clan_name) - 1);
+    std::strncpy(s.map_name, "sm_hub_1", sizeof(s.map_name) - 1);
+    const uint8_t attr[9] = {1, 1, 1, 1, 2, 2, 1, 1, 2};
+    const uint8_t abil[12] = {1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1, 1};
+    std::copy(attr, attr + 9, s.attributes);
+    std::copy(abil, abil + 12, s.abilities);
+    s.disciplines[1] = 1; s.disciplines[2] = 2; s.disciplines[8] = 1;
+    s.humanity = 7;
+    menu.apply_snapshot(s);
+    auto draw = [&](float dt = 0.016f) {
+        canvas.begin_frame(vp);
+        menu.update_and_draw(canvas, dt);
+        canvas.end_frame();
+    };
+    auto lit = [&] {
+        int n = 0;
+        for (const auto& kv : mock.elements) {
+            const size_t us = kv.first.rfind('_');
+            if (kv.first.rfind("ms.rs.p", 0) == 0 && us != std::string::npos && std::atoi(kv.first.c_str() + us + 1) < 5) ++n;
+        }
+        return n;
+    };
+    menu.set_open_for_preview(giltui::MenuTab::Character);
+    draw();
+    CHECK(mock.elements.count("ms.rs.win") == 0 && mock.elements.count("ms.win") == 1); // off unless turned on
+    menu.set_rose_sheet(true);
+    draw();
+    CHECK(mock.elements.count("ms.rs.win") == 1 && mock.elements.count("ms.win") == 0);
+    CHECK(lit() == 12 + 6);                                            // one pane per point
+    CHECK(mock.elements["ms.rs.fv0"].text == "2" && mock.elements["ms.rs.fv13"].text == "2"); // Strength + Brawl, Manipulation + Finance
+    CHECK(mock.elements.count("ms.rs.dk1") == 0);                      // Humanity 7: the full light
+    CHECK(menu.rose_sheet().selected().kind == Kind::Clan);
+    CHECK(mock.elements["ms.rs.dn"].text == "Toreador");
+    dump_elements_json(mock, "build/preview_rose_early.json");
+
+    // The mouse: the reference frame's own coordinates at 1920 x 1080
+    auto at = [&](float x, float y) { menu.on_mouse_move(0.0f, 0.0f, x / 1920.0f, y / 1080.0f); return menu.rose_sheet().selected(); };
+    CHECK(at(960.0f, 575.0f - 88.0f).index == 2);                      // Stamina's ring
+    CHECK((at(1050.0f, 420.0f) == giltui::RoseSheet::Selection{Kind::Attribute, 0}));  // Strength
+    CHECK((at(1030.0f, 300.0f) == giltui::RoseSheet::Selection{Kind::Ability, 0}));    // Brawl
+    CHECK((at(890.0f, 300.0f) == giltui::RoseSheet::Selection{Kind::Ability, 3}));     // Subterfuge
+    CHECK((at(150.0f, 600.0f) == giltui::RoseSheet::Selection{Kind::Discipline, 1}));  // Auspex
+    CHECK(at(200.0f, 830.0f).kind == Kind::Humanity && at(200.0f, 950.0f).kind == Kind::Masquerade);
+    CHECK(at(1700.0f, 900.0f).kind == Kind::Masquerade);               // nothing there: the selection stays
+    // One grid: every edge of an attribute meets an edge of an ability, and what makes up a feat lies side by side.
+    for (const giltui::rose::Sector& c : giltui::rose::kSectors) CHECK(std::fmod(c.a0, 30.0f) == 0.0f && std::fmod(c.a1, 30.0f) == 0.0f);
+    CHECK((at(700.0f, 505.0f) == giltui::RoseSheet::Selection{Kind::Ability, 11}));    // Scholarship: Intelligence and Charisma
+    for (int i = 0; i < 30; ++i) draw();
+    dump_elements_json(mock, "build/preview_rose_select.json");
+    CHECK(mock.elements.count("ms.rs.o3") == 1 && mock.elements.count("ms.rs.o7") == 1 && mock.elements.count("ms.rs.o20") == 1);
+    // Every sector's middle selects that sector, and every key press leads to something that exists
+    at(960.0f, 575.0f);
+    for (const char* k : {"w", "w", "w", "d", "d", "s", "s", "s", "a", "a", "s", "s", "w", "w", "d", "d", "d"}) {
+        menu.on_key_down(k, "game");
+        draw();
+        CHECK(!mock.elements["ms.rs.dn"].text.empty());
+    }
+    at(960.0f, 575.0f);
+    menu.on_key_down("w", "game"); menu.on_key_down("w", "game");
+    CHECK((menu.rose_sheet().selected() == giltui::RoseSheet::Selection{Kind::Attribute, 0}));
+    menu.on_key_down("w", "game");
+    CHECK((menu.rose_sheet().selected() == giltui::RoseSheet::Selection{Kind::Ability, 0}));
+    for (int i = 0; i < 12; ++i) menu.on_key_down("d", "game");        // once around
+    CHECK((menu.rose_sheet().selected() == giltui::RoseSheet::Selection{Kind::Ability, 0}));
+
+    // A late character: more points than panes, a bonus from the game, failing light, four disciplines
+    const uint8_t attr2[9] = {5, 4, 4, 1, 2, 3, 2, 2, 4};
+    const uint8_t abil2[12] = {5, 4, 4, 2, 0, 3, 2, 4, 1, 0, 2, 1};
+    std::copy(attr2, attr2 + 9, s.attributes);
+    std::copy(abil2, abil2 + 12, s.abilities);
+    s.clan_id = 2;
+    std::strncpy(s.clan_name, "Brujah", sizeof(s.clan_name) - 1);
+    std::fill(std::begin(s.disciplines), std::end(s.disciplines), static_cast<uint8_t>(0));
+    s.disciplines[2] = 4; s.disciplines[7] = 5; s.disciplines[8] = 1;
+    s.humanity = 4; s.masquerade = 3; s.xp = 6; s.armor_rating = 3;
+    s.feats[0] = 11;                                                   // Strength 5 + Brawl 5, and the clan's bonus
+    menu.apply_snapshot(s);
+    draw();
+    CHECK(lit() == 27 + 28);
+    CHECK(mock.elements.count("ms.rs.p9_5") == 1 && mock.elements.count("ms.rs.p9_6") == 1 && mock.elements.count("ms.rs.p13_5") == 0);
+    CHECK(mock.elements.count("ms.rs.dk1") == 1);
+    CHECK(mock.elements["ms.rs.xv0"].text == "11" && mock.elements["ms.rs.xf0"].text.find("1 bonus") != std::string::npos);
+    const size_t els = canvas.active_element_count();
+    std::printf("Stained-glass sheet elements: %u (budget <= 400)\n", static_cast<unsigned>(els));
+    CHECK(els <= 400);
+    dump_elements_json(mock, "build/preview_rose_late.json");
+    g_alt_held = 1;
+    draw();
+    CHECK(mock.elements.count("ms.rs.lb") == 1 && mock.elements["ms.rs.lx0"].text == "5");
+    dump_elements_json(mock, "build/preview_rose_list.json");
+    g_alt_held = 0;
+    draw();
+    CHECK(mock.elements.count("ms.rs.lb") == 0);
+    s.disciplines[10] = 2; s.disciplines[5] = 5; s.clan_id = 0;        // five disciplines, a clan from a mod
+    s.humanity = 0;
+    std::strncpy(s.clan_name, "Salubri", sizeof(s.clan_name) - 1);
+    menu.apply_snapshot(s);
+    at(200.0f, 600.0f);
+    draw();
+    CHECK(giltui::RoseSheet::shown_disciplines(s).size() == 5);
+    dump_elements_json(mock, "build/preview_rose_five.json");
+    menu.on_hud_click("ms.rs.tab2", "MOUSE1", 1104.0f / 1920.0f, 45.0f / 1080.0f);
+    CHECK(menu.active_tab() == giltui::MenuTab::Journal);
+    draw();
+    CHECK(mock.elements.count("ms.rs.win") == 0 && mock.elements.count("ms.win") == 1);
+
+    // On a wide, a narrow and a small screen nothing begins outside the screen
+    for (const giltui::UiViewport& other : {giltui::UiViewport{2560, 1080, 1.0f}, giltui::UiViewport{1280, 1024, 1.0f}, giltui::UiViewport{1280, 720, 1.08f}}) {
+        menu.set_open_for_preview(giltui::MenuTab::Character);
+        canvas.begin_frame(other);
+        menu.update_and_draw(canvas, 0.016f);
+        canvas.end_frame();
+        CHECK(mock.elements.count("ms.rs.hzb0") == 1);
+    }
+    CHECK(mock.refused_sprites == 0);
+    // Every pane lies in the pictures, and in the window
+    for (int i = 0; i < 21; ++i)
+        for (int n = 0; n < 7; ++n) {
+            const giltui::rose::Rect& r = giltui::rose::kPanes[i][n];
+            CHECK((r.w > 0.0f) == (n < 5 || i >= 9));
+            CHECK(r.x + r.w <= giltui::rose::kPanesW && r.y + r.h <= giltui::rose::kPanesH);
+        }
+}
+
+
 void check_all_elements_in_bounds(const MockHostState& mock, const char* tag) {
     for (const auto& kv : mock.elements) {
         const auto& e = kv.second;
@@ -1256,6 +1516,9 @@ void test_menu_suite_and_dump_previews() {
     CHECK(mock.elements.count("ms.tab.1") == 1);
     CHECK(mock.elements.count("ms.tab.2") == 1);
     dump_elements_json(mock, "build/preview_menu_char.json");
+
+    test_rose_sheet(vp);
+    test_ui_sounds(vp);
 
     // Tab 3: Journal — verify status filters, Z/X hub filter cycling, and real-vdata quest stages
     menu.set_open_for_preview(giltui::MenuTab::Journal);
@@ -3662,7 +3925,7 @@ void test_audit_regressions() {
             bs.set_one_melee_each(true);
             draw(0.05f);
             bs.execute_trade_selected();
-            CHECK(buys == 1);
+            CHECK(buys == 1 && mock.sounds.back() == giltui::kClickOn);
             bs.execute_trade_selected(); // pressed again before the game shows the first bat
             CHECK(buys == 1);
             st.player_count = 1;
@@ -3671,6 +3934,7 @@ void test_audit_regressions() {
             bs.execute_trade_selected();
             draw(0.05f);
             CHECK(buys == 1 && shows("Already Carried") && shows("You already carry this weapon."));
+            CHECK(mock.sounds.back() == "interface/error.wav");
             // Selling the one carried is allowed, and stacking switched on sells more of them.
             bs.set_selling(true);
             bs.execute_trade_selected();
@@ -3711,6 +3975,7 @@ void test_audit_regressions() {
             st.merchant_items[0].count = 1;
             st.merchant_items[0].flags = BLSE_BARTER_ITEM_CAN_TRADE;
             bs.sync_state(st);
+            mock.sounds.clear();
             bs.begin_take_all();
             for (int i = 0; i < 60; ++i) {
                 bs.sync_state(st);
@@ -3720,6 +3985,8 @@ void test_audit_regressions() {
             }
             const int after_stall = takes;
             CHECK(after_stall > 1);
+            const auto heard = std::count(mock.sounds.begin(), mock.sounds.end(), std::string(giltui::kClickOn));
+            CHECK(heard > 1 && heard < after_stall); // not one sound per item
             for (int i = 0; i < 20; ++i) {
                 canvas.begin_frame(hvp);
                 bs.update_and_draw(canvas, 0.05f);
@@ -4870,9 +5137,91 @@ void test_performance_optimizations() {
     }
 }
 
+// The elements as text, without the order they were made in.
+std::string describe(const MockHostState& m) {
+    dump_elements_json(m, "build\\kept_groups.tmp");
+    std::ifstream f("build\\kept_groups.tmp");
+    std::stringstream all;
+    all << f.rdbuf();
+    std::string t = all.str();
+    for (size_t at; (at = t.find("\"order\":")) != std::string::npos;) t.erase(at, t.find(',', at) - at);
+    return t;
+}
+
+// Composites with unchanged inputs are kept without drawing them again. Whatever happens in between
+// (values, resolutions, transforms, elements that come and go), the screen must show what a canvas that
+// draws everything from nothing would show.
+void test_kept_groups() {
+    MockHostState mock;
+    BLSE_HostAPI host = make_mock_host(mock);
+    giltui::UiCanvas canvas;
+    canvas.attach(&host);
+    uint32_t seed = 12345;
+    auto roll = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    giltui::VialBarSpec hp, bp;
+    hp.housing = &giltui::kHealthHousing;
+    bp.housing = &giltui::kBloodHousing;
+    hp.x = bp.x = 0.03f; hp.cy = 0.90f; bp.cy = 0.95f; bp.wave_speed = 0.6f; bp.bubbles = 3;
+    float sx = 0.1f, sw = 0.3f, shadow_alpha = 1.0f, time = 0.0f, tx = 0.0f;
+    bool show_hp = true, show_shadow = true, show_extra = false, moved = false, in_menus = false;
+    int width = 1920, height = 1080, kept_frames = 0;
+    auto draw = [&](giltui::UiCanvas& c) {
+        giltui::UiViewport vp;
+        vp.update(width, height);
+        c.set_force_in_menus(in_menus);
+        c.begin_frame(vp);
+        if (moved) c.set_transform(true, 0.0f, 1.0f, tx, 0.0f, 1.2f);
+        if (show_hp) c.vial_bar("t.hp", hp);
+        if (show_extra) c.box("t.extra", 0.5f, 0.5f, 0.1f, 0.1f, 0xFFFFFFFFu);
+        c.vial_bar("t.bp", bp);
+        c.set_transform(false, 0, 0, 0, 0, 1.0f);
+        if (show_shadow) c.soft_shadow("t.sh", sx, 0.8f, sw, 0.1f, 0.06f, 0.46f, shadow_alpha);
+        c.end_frame();
+    };
+    int compared = 0;
+    for (int frame = 0; frame < 1500; ++frame) {
+        time += 1.0f / 150.0f;
+        hp.time = time;
+        bp.time = time + 17.0f;
+        switch (roll(40)) {
+            case 0: hp.value = hp.trail = static_cast<float>(roll(101)) / 100.0f; break;
+            case 1: bp.value = static_cast<float>(roll(101)) / 100.0f; bp.trail = 1.0f; break;
+            case 2: show_hp = !show_hp; break;
+            case 3: show_shadow = !show_shadow; break;
+            case 4: show_extra = !show_extra; break;
+            case 5: moved = !moved; break;
+            case 6: tx = static_cast<float>(roll(10)) * 0.01f; break;
+            case 7: width = roll(2) ? 1920 : 1280; height = width == 1920 ? 1080 : 720; break;
+            case 8: hp.pulse = static_cast<float>(roll(3)) * 0.5f; break;
+            case 9: hp.flip_x = !hp.flip_x; break;
+            case 10: bp.alpha = roll(2) ? 1.0f : 0.7f; break;
+            case 11: sw = static_cast<float>(roll(10)) * 0.05f; break;
+            case 12: canvas.clear_all(); break;
+            case 13: in_menus = !in_menus; break;
+            case 14: hp.slosh = static_cast<float>(roll(3)) * 0.5f; break;
+            case 15: bp.flip_y = !bp.flip_y; break;
+            default: break;
+        }
+        mock.touched.clear();
+        draw(canvas);
+        if (canvas.last_frame_updates() == 0) ++kept_frames;
+        MockHostState fresh_mock;
+        BLSE_HostAPI fresh_host = make_mock_host(fresh_mock);
+        giltui::UiCanvas fresh;
+        fresh.attach(&fresh_host);
+        draw(fresh);
+        if (describe(mock) == describe(fresh_mock)) ++compared;
+    }
+    CHECK(compared == 1500);
+    CHECK(kept_frames > 300);  // the fluid moves 60 times a second, the frames come 150 times
+    std::printf("Kept groups: %d of 1500 frames compared equal, %d needed no update\n", compared, kept_frames);
+    std::remove("build\\kept_groups.tmp");
+}
+
 } // namespace
 
 int main() {
+    test_head_bob();
     test_theme_and_icons();
     test_parsers_and_split();
     test_discipline_aliases();
@@ -4885,6 +5234,7 @@ int main() {
     test_console_screen();
     test_layout_editor_and_config();
     test_audit_regressions();
+    test_kept_groups();
     test_performance_optimizations();
 
     if (g_failures == 0) {

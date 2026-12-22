@@ -36,7 +36,7 @@ const char* kPythonPollHelper =
     "            if v is not None: return int(v)\n"
     "        except: pass\n"
     "    return d\n"
-    "def _giltui_poll():\n"
+    "def _giltui_poll(full=1):\n"
     "    try:\n"
     "        p = FindPlayer()\n"
     "        if not p: return ''\n"
@@ -51,6 +51,7 @@ const char* kPythonPollHelper =
     "        masq = g(p, ('masquerade',), -1)\n"
     "        xp = g(p, ('experience',), -1)\n"
     "        mon = g(p, ('money',), -1)\n"
+    "        if not full: return '%d\\t%d\\t%d\\t%d\\t%d\\t%d\\t%d\\t%d' % (hp, mhp, bp, mbp, hum, masq, xp, mon)\n"
     "        wcls = ''\n"
     "        clip = -1\n"
     "        res = -1\n"
@@ -193,11 +194,13 @@ bool parse_poll_line(const char* line, HudSnapshot& snap) {
 
     int vals[10] = { -1, 100, -1, 10, -1, -1, -1, -1, -1, -1 };
     const char* p = line;
+    bool vitals_only = false; // the short poll: eight values and nothing about weapon and Discipline
     for (int i = 0; i < 10; ++i) {
         char* end = nullptr;
         long v = std::strtol(p, &end, 10);
         if (end == p) return false;
         vals[i] = static_cast<int>(v);
+        if (i == 7 && *end == '\0') { vitals_only = true; break; }
         if (*end != '\t') {
             if (i < 9) return false;
             p = end;
@@ -214,6 +217,7 @@ bool parse_poll_line(const char* line, HudSnapshot& snap) {
     if (vals[5] >= 0) snap.masquerade_violations = std::clamp(vals[5], 0, 5);
     if (vals[6] >= 0) snap.xp = vals[6];
     if (vals[7] >= 0) snap.money = vals[7];
+    if (vitals_only) return true;
     snap.ammo_clip = vals[8];
     snap.ammo_reserve = vals[9];
 
@@ -331,7 +335,11 @@ void WorldStateBridge::poll_player_python() {
     ensure_python_helper();
     char buf[320] = {};
     size_t len = 0;
-    if (host_->python_eval(host_->context, "_giltui_poll()", buf, sizeof(buf), &len) && buf[0]) {
+    // Weapon and Discipline (most of the script's work) come from events and, in the window, from BLSE
+    // every frame: the script is only asked for them now and then, in case an event was missed.
+    const bool full = full_poll_in_ <= 0;
+    full_poll_in_ = full ? 7 : full_poll_in_ - 1;
+    if (host_->python_eval(host_->context, full ? "_giltui_poll()" : "_giltui_poll(0)", buf, sizeof(buf), &len) && buf[0]) {
         char prev_wcls[64];
         copy_str(prev_wcls, sizeof(prev_wcls), world_snap_.weapon_class);
         if (parse_poll_line(buf, world_snap_)) {
@@ -348,6 +356,7 @@ void WorldStateBridge::on_world_frame(float dt) {
 
     poll_accum_ += dt;
     if (poll_requested_ || poll_accum_ >= 0.25f) {
+        if (poll_requested_) full_poll_in_ = 0; // something happened: ask for everything
         poll_requested_ = false;
         poll_accum_ = 0.0f;
         poll_player_python();
@@ -418,6 +427,7 @@ void WorldStateBridge::handle_level_init(const void* payload, size_t size) {
     world_snap_.combat_state = static_cast<int32_t>(CombatState::Normal);
     py_helper_installed_ = false;
     poll_requested_ = true;
+    full_poll_in_ = 0;
     sync_to_screen(true);
 }
 

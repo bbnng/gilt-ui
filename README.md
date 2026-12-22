@@ -19,12 +19,16 @@ native plugin for the [Bloodlines Script Extender (BLSE)](https://github.com/bbn
 - **Small comforts:** dropped items land in front of you instead of shooting up into the air, and dropped
   stackable items stay on the ground until you pick them up.
 
-Almost every part can be switched off on its own in the MCM.
+Almost every part can be switched off on its own in the MCM. Two parts are off until you switch them on:
+
+- **Head bob:** in first person, the view and hands move with every step.
+- **Stained-glass character sheet** (Experimental): an early prototype, not recommended for normal play yet.
 
 ## Requirements
 
 - *Vampire: The Masquerade – Bloodlines* with the **Unofficial Patch**.
-- [BLSE](https://github.com/bbnng/bloodlines-script-extender) **0.8** or newer.
+- [BLSE](https://github.com/bbnng/bloodlines-script-extender) **0.8** or newer. Head bob and the stained-glass character
+  sheet need **0.8.1**.
 
 Works in single player and with Memory Limit Expansion's split mode. If Advanced Character Creation is
 installed, its editor becomes a step of character creation.
@@ -63,6 +67,7 @@ tests can read the game's own data files: set `GILTUI_VTMB_UP_DIR` to your `Unof
 | `src/ui_primitives.*`, `src/ui_kit.*` | Drawing on BLSE's HUD overlay |
 | `src/hud_screen.*` | The HUD |
 | `src/menu_suite.*`, `src/menu_data.*` | Inventory, character sheet, journal, upgrades |
+| `src/rose_sheet.*` | The stained-glass character sheet |
 | `src/barter_screen.*` | Shops, containers, quick loot |
 | `src/dialog_box.*`, `src/creation.*`, `src/front_end.*`, `src/console_screen.*` | Dialogue, character creation, main menu and loading, console |
 | `src/mcm.*`, `src/layout_*` | Mod Configuration Menu, layout editor |
@@ -81,6 +86,9 @@ menu icons) are AI-generated.
 - Fonts: Cinzel, Cinzel Decorative, Cormorant Garamond, Grenze Gotisch, Lacquer, Playball and Syne Tactile, under
   the SIL Open Font License (the license texts are in `mod/giltui/fonts`). The GiltUI fonts are modified versions
   of them.
+- The emblems of the abilities in the stained-glass character sheet are by **Lorc** and **Delapouite** from
+  [game-icons.net](https://game-icons.net), under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/),
+  recoloured and set in glass. The full list is in `mod/giltui/materials/giltui/sheet/credits.txt`.
 - The pictures behind the main menu and the loading screens are artwork from *Vampire: The Masquerade – Coteries of New
   York* and *Shadows of New York*. The item pictures and the clan symbols come from Bloodlines itself. They belong to
   their respective owners.
@@ -95,4 +103,5 @@ GPL-3.0-only, with an attribution term; see [LICENSE](LICENSE) and [NOTICE](NOTI
 Not covered by it:
 - **BLSE plugin header** (`include/blse_api.h`): MIT License ([include/BLSE-LICENSE.txt](include/BLSE-LICENSE.txt))
 - **Fonts** (`mod/giltui/fonts/`): SIL Open Font License 1.1
+- **Ability emblems** (`mod/giltui/materials/giltui/sheet/`): based on icons under CC BY 3.0 (see Credits)
 - **Pictures from the games** (see Credits)

@@ -11,16 +11,20 @@
 #include "creation.h"
 #include "dialog_box.h"
 #include "front_end.h"
+#include "head_bob.h"
 #include "hud_screen.h"
+#include "item_atlas.h"
 #include "layout_config.h"
 #include "layout_editor.h"
 #include "mcm.h"
+#include "menu_chrome.h"
 #include "menu_data.h"
 #include "menu_suite.h"
 #include "screen_transition.h"
 #include "ui_kit.h"
 #include "ui_primitives.h"
 #include "version.h"
+#include "weapon_icons.h"
 #include "world_state.h"
 
 #include <algorithm>
@@ -124,6 +128,15 @@ struct GiltUiState {
     bool awaiting_main_menu = false;
     bool front_drawing = false;   // a front-end screen is up and GiltUI draws it (game frames keep off the canvas)
     bool front_was_loading = false;
+    bool loading_listed = false;    // the loading screen was among the open screens at the last frame
+    bool stained_glass = false; // the character sheet as a stained-glass window
+    bool stained_glass_refused = false;
+    bool head_bob_on = false;   // [Gameplay] head_bob
+    float head_bob_strength = 1.0f;
+    giltui::HeadBob head_bob;
+    bool head_bob_moving = false;  // a camera_shift of ours is set
+    std::string game_bob;          // cl_bob as it was while ours replaces it; empty: not replaced
+    bool pictures_prepared = false; // prepare_pictures ran since the engine started
     bool front_was_in_level = false;
     bool backdrops_set = false;
     std::vector<giltui::FrontButton> menu_buttons; // the game menu's buttons GiltUI hid (it shows them itself)
@@ -839,6 +852,19 @@ void load_settings() {
     } else if (g.bridge.is_screen_active() && BLSE_HOST_HAS(g.host, ini_set) && g.host->ini_set) {
         g.host->ini_set(g.host->context, GILTUI_NAME, "Gameplay", "drop_forward", "1");
     }
+    bool bob = false;
+    if (g.host->ini_get(g.host->context, GILTUI_NAME, "Gameplay", "head_bob", buf, sizeof(buf), nullptr)) {
+        bob = (std::strcmp(buf, "0") != 0);
+    } else if (g.bridge.is_screen_active() && BLSE_HOST_HAS(g.host, ini_set) && g.host->ini_set) {
+        g.host->ini_set(g.host->context, GILTUI_NAME, "Gameplay", "head_bob", "0");
+    }
+    if (g.host->ini_get(g.host->context, GILTUI_NAME, "Gameplay", "head_bob_strength", buf, sizeof(buf), nullptr)) {
+        const float parsed = static_cast<float>(std::atof(buf));
+        g.head_bob_strength = (parsed >= 0.0f && parsed <= 3.0f) ? parsed : 1.0f;
+    } else if (g.bridge.is_screen_active() && BLSE_HOST_HAS(g.host, ini_set) && g.host->ini_set) {
+        g.host->ini_set(g.host->context, GILTUI_NAME, "Gameplay", "head_bob_strength", "1.00");
+    }
+    g.head_bob_on = bob;
     bool tab_closes = false;
     if (g.host->ini_get(g.host->context, GILTUI_NAME, "Menu", "tab_closes_menus", buf, sizeof(buf), nullptr)) {
         tab_closes = (std::strcmp(buf, "0") != 0);
@@ -846,6 +872,20 @@ void load_settings() {
         g.host->ini_set(g.host->context, GILTUI_NAME, "Menu", "tab_closes_menus", "0");
     }
     g.menu.set_tab_closes_menus(tab_closes);
+    bool stained_glass = false;
+    if (g.host->ini_get(g.host->context, GILTUI_NAME, "Menu", "stained_glass_sheet", buf, sizeof(buf), nullptr)) {
+        stained_glass = (std::strcmp(buf, "0") != 0);
+    } else if (g.bridge.is_screen_active() && BLSE_HOST_HAS(g.host, ini_set) && g.host->ini_set) {
+        g.host->ini_set(g.host->context, GILTUI_NAME, "Menu", "stained_glass_sheet", "0");
+    }
+    if (stained_glass && !(BLSE_HOST_HAS(g.host, hud_text_arc) && g.host->hud_text_arc)) { // before BLSE 0.8.1
+        if (!g.stained_glass_refused && g.host->log) g.host->log("GiltUI: the stained-glass character sheet needs BLSE 0.8.1; the plain one is shown");
+        g.stained_glass_refused = true;
+        stained_glass = false;
+    }
+    if (stained_glass && !g.stained_glass) g.pictures_prepared = false; // load its pictures ahead of its first use
+    g.stained_glass = stained_glass;
+    g.menu.set_rose_sheet(stained_glass);
     g.barter.set_show_item_descriptions(g.show_item_descriptions);
 
     if (g.host->ini_get(g.host->context, GILTUI_NAME, "Dialogue", "enabled", buf, sizeof(buf), nullptr)) {
@@ -1151,8 +1191,7 @@ void demo_dialog_view(giltui::DialogView& v, float dt) {
 bool read_dialog_view(giltui::DialogView& v, float dt) {
     if (g.dialog_demo) { demo_dialog_view(v, dt); return true; }
     if (!own_dialog_box()) return false;
-    BLSE_DialogState& st = *g.dialog_state;
-    std::memset(&st, 0, sizeof(st));
+    BLSE_DialogState& st = *g.dialog_state; // BLSE clears it
     st.struct_size = sizeof(st);
     if (!g.host->dialog_state(g.host->context, &st)) return false;
     v = giltui::dialog_view_from(st);
@@ -1701,11 +1740,18 @@ void release_dialog_intercept() {
     g.dlg_intercept = {};
 }
 
-std::vector<std::string> host_open_screens() {
-    std::vector<std::string> out;
-    char buf[512] = {};
+// The list is the same for thousands of frames, so it is only taken apart when the text changes.
+const std::vector<std::string>& host_open_screens() {
+    static std::vector<std::string> out;
+    static char last[512] = {};
+    char buf[512];
+    buf[0] = '\0';
     size_t len = 0;
-    if (!g.host->open_menus(g.host->context, buf, sizeof(buf), &len) || !buf[0]) return out;
+    if (!g.host->open_menus(g.host->context, buf, sizeof(buf), &len)) buf[0] = '\0';
+    buf[sizeof(buf) - 1] = '\0';
+    if (std::strcmp(buf, last) == 0) return out;
+    std::strcpy(last, buf);
+    out.clear();
     const char* p = buf;
     while (*p) {
         const char* nl = std::strchr(p, '\n');
@@ -1807,6 +1853,33 @@ bool should_transition_front_button(const giltui::FrontButton& btn, bool in_leve
            pth.find("new_game") != std::string::npos;
 }
 
+// The game ignores its menu's buttons while its own console is open, which "-console" in the launch options
+// does from the start. GiltUI draws the console itself, so the game's is closed. (BLSE after 0.8 does this too.)
+void close_game_console() {
+    const HMODULE ui = GetModuleHandleW(L"GameUI.dll");
+    using Create = void*(__cdecl*)(const char*, int*);
+    const auto create = ui ? reinterpret_cast<Create>(GetProcAddress(ui, "CreateInterface")) : nullptr;
+    int rc = 0;
+    void* const console = create ? create("GameConsole001", &rc) : nullptr;
+    if (!console) return;
+    using Call = char(__thiscall*)(void*); // 0 Activate, 1 Hide, 2 Clear, 3 IsConsoleVisible
+    bool closed = false;
+    __try {
+        void** const vt = *static_cast<void***>(console);
+        if (reinterpret_cast<Call>(vt[3])(console)) {
+            reinterpret_cast<Call>(vt[1])(console);
+            closed = true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (closed && g.host->log) g.host->log("GiltUI: the game's own console was open; closed, so that the menu's buttons work");
+}
+
+void press_menu_button(const std::string& path) {
+    close_game_console(); // also with GiltUI's console off: the game would not take the button otherwise
+    const int ok = g.host->menu_press(g.host->context, "game_menu", path.c_str());
+    if (!ok && g.host->log) g.host->log(("GiltUI: the game's menu did not take the button " + path).c_str());
+}
+
 void press_front_button(int index) {
     if (index < 0 || index >= static_cast<int>(g.front_view.buttons.size()) || !front_available()) return;
     if (g.transition.is_closing()) return;
@@ -1818,11 +1891,11 @@ void press_front_button(int index) {
     if (should_transition_front_button(btn, g.front_view.in_level)) {
         const std::string path = btn.path;
         g.transition.start_in_hold([path]() {
-            if (front_available()) g.host->menu_press(g.host->context, "game_menu", path.c_str());
+            if (front_available()) press_menu_button(path);
         }, 0.36f, 10.0f, 0.56f);
         return;
     }
-    g.host->menu_press(g.host->context, "game_menu", btn.path.c_str());
+    press_menu_button(btn.path);
 }
 
 // ---- Character creation (creation.h)
@@ -2261,8 +2334,7 @@ void cc_execute(const giltui::CreationAction& a) {
                 cc_sheet_command("refresh");
                 g.cc_refresh = 0.0f;
                 g.cc_poll_timer = 0.05f;
-                if (BLSE_HOST_HAS(g.host, play_ui_sound) && g.host->play_ui_sound)
-                    g.host->play_ui_sound(g.host->context, "interface/bubble_click_off.wav", 0.5f, 100);
+                giltui::play_ui(g.host, giltui::UiSound::Close);
                 break;
             }
             if (!g.transition.is_closing()) {
@@ -2289,8 +2361,7 @@ void cc_execute(const giltui::CreationAction& a) {
             break;
         case K::Appearance: cc_tell_acc(a.arg == "close" ? "close" : "appearance"); break;
         case K::Denied:
-            if (BLSE_HOST_HAS(g.host, play_ui_sound) && g.host->play_ui_sound)
-                g.host->play_ui_sound(g.host->context, "interface/bubble_click_off.wav", 0.5f, 100);
+            giltui::play_ui(g.host, giltui::UiSound::Close);
             if (!a.arg.empty()) cc_select_trait(a.arg);
             break;
         case K::Step:
@@ -2661,8 +2732,86 @@ void BLSE_CALL on_remote_tr_go(const char*, const void*, size_t, void*) {
     commit_deferred_transition(false);
 }
 
+// Has BLSE decode the HUD's and the menu's pictures ahead of time (on another thread): at the first drawn
+// frame, when a loading screen appears and when a level begins. Otherwise all of the HUD's were decoded in
+// the first frame of play and the menu's when it first opened. Those already loaded cost nothing.
+void prepare_pictures() {
+    if (!BLSE_HOST_HAS(g.host, hud_prepare_image) || !g.host->hud_prepare_image || !g.enabled) return;
+    static const char* const kPictures[] = {
+        giltui::theme::kHudShadow9Path, giltui::theme::kVialRimPath, giltui::theme::kVialRimCapPath,
+        giltui::theme::kVialShimmerPath, giltui::kHealthHousing.path, giltui::kBloodHousing.path,
+        giltui::kBloodHousing.stain_path, giltui::theme::kMedallionGlowPath,
+        "materials/giltui/frontend/menu_shade.png", "materials/giltui/frontend/transition_ink.png",
+        "materials/giltui/masquerade_mask.png", giltui::chrome::kAtlasPath, giltui::kItemAtlasPath,
+    };
+    for (const char* path : kPictures)
+        if (path && path[0]) g.host->hud_prepare_image(g.host->context, path);
+    if (g.stained_glass)
+        for (const char* path : giltui::RoseSheet::kPictures) g.host->hud_prepare_image(g.host->context, path);
+    // The Disciplines' small icons: the HUD's medallion and the character sheet
+    static const char* const kDisciplines[] = {
+        "animalism", "auspex", "blood_buff", "blood_healing", "celerity", "dementation", "dominate",
+        "fortitude", "obfuscate", "potence", "presence", "protean", "thaumaturgy",
+    };
+    for (const char* id : kDisciplines)
+        if (const auto* meta = giltui::find_discipline_meta(id)) g.host->hud_prepare_image(g.host->context, meta->sprite_path);
+}
+
+// The game's own bob gives way while ours is on, and comes back afterwards. Checked at the start of every walk:
+// the engine sets its settings up anew when it restarts for a load.
+void replace_game_bob(bool replace) {
+    if (!g.host->cvar_get || !g.host->cvar_set) return;
+    char now[32] = {};
+    if (replace) {
+        if (!g.host->cvar_get(g.host->context, "cl_bob", now, sizeof(now), nullptr) || !now[0] || std::atof(now) == 0.0) return;
+        if (g.host->cvar_set(g.host->context, "cl_bob", "0")) g.game_bob = now;
+    } else if (!g.game_bob.empty()) {
+        g.host->cvar_set(g.host->context, "cl_bob", g.game_bob.c_str());
+        g.game_bob.clear();
+    }
+}
+
+// The view moves with the player's steps (head_bob.h), in first person only.
+void sync_head_bob(bool on) {
+    if (!BLSE_HOST_HAS(g.host, player_motion) || !g.host->camera_shift || !g.host->player_motion) { // before BLSE 0.8.1
+        static bool told = false;
+        if (on && !told && g.host->log) g.host->log("GiltUI: the head bob needs BLSE 0.8.1");
+        told = told || on;
+        return;
+    }
+    giltui::HeadBob::Shift s{};
+    bool moving = false;
+    if (on) {
+        BLSE_PlayerMotion m{};
+        int third = -1, fov = -1;
+        if (g.host->player_motion(g.host->context, &m, sizeof(m)) == 1) {
+            g.host->camera_get(g.host->context, &third, &fov);
+            const float speed = std::sqrt(m.velocity[0] * m.velocity[0] + m.velocity[1] * m.velocity[1]);
+            moving = g.head_bob.update(m.frame_time, third == 0 ? speed : 0.0f, (m.flags & BLSE_PLAYER_ON_GROUND) != 0,
+                                       (m.flags & BLSE_PLAYER_CROUCHED) != 0, g.head_bob_strength, s) && third == 0;
+        } else {
+            g.head_bob.reset();
+        }
+    }
+    if (moving && !g.head_bob_moving) replace_game_bob(true);
+    if (!on) replace_game_bob(false);
+    if (moving) g.head_bob_moving = g.host->camera_shift(g.host->context, s.move, s.turn, s.hands_move, s.hands_turn) != 0;
+    else if (g.head_bob_moving) {
+        g.host->camera_shift(g.host->context, nullptr, nullptr, nullptr, nullptr);
+        g.head_bob_moving = false;
+        if (!on) g.head_bob.reset();
+    }
+}
+
+void sync_mouse_move();
 void BLSE_CALL on_ui_frame(const char*, const void* payload, size_t size, void*) {
     if (!g.bridge.is_screen_active()) return;
+    sync_mouse_move();
+    sync_head_bob(g.head_bob_on && g.enabled);
+    if (!g.pictures_prepared) {
+        g.pictures_prepared = true;
+        prepare_pictures();
+    }
     const auto now = Clock::now();
     float dt = g.has_last_ui_frame ? std::chrono::duration<float>(now - g.last_ui_frame).count() : 1.0f / 60.0f;
     g.last_ui_frame = now;
@@ -2683,6 +2832,8 @@ void BLSE_CALL on_ui_frame(const char*, const void* payload, size_t size, void*)
             else if (name != "console") other = true;
         }
         const int load_p = loading ? g.host->loading_progress(g.host->context) : -1;
+        if (loading && !g.loading_listed) prepare_pictures();
+        g.loading_listed = loading;
         const bool loading_active = loading && load_p >= 0;
         if (loading_active) {
             g.pending_dlg_key = {};
@@ -2781,6 +2932,7 @@ void BLSE_CALL on_ui_frame(const char*, const void* payload, size_t size, void*)
                     release_dialog_intercept();
                 }
             }
+            if (!g.front_drawing && g.console_enabled) close_game_console(); // the menu just came up
             sync_menu_buttons(v, dt);
             if (!v.in_level && !v.dialog_over && (g.awaiting_main_menu || (g.front_was_in_level && !g.transition.active()))) {
                 g.awaiting_main_menu = false;
@@ -3227,6 +3379,21 @@ void BLSE_CALL on_hud_hover(const char*, const void* payload, size_t size, void*
     else g.dialog.on_hud_hover(id);
 }
 
+void BLSE_CALL on_mouse_move(const char*, const void* payload, size_t size, void*);
+// Mouse movement is only asked for while a menu or a shop is open: BLSE follows the pointer several
+// times a frame and sends a message for every movement as long as anyone listens.
+void sync_mouse_move() {
+    static uint64_t token = 0;
+    const bool want = g.menu.is_open() || g.barter.is_active();
+    if (want == (token != 0)) return;
+    if (want) {
+        token = g.host->subscribe(g.host->context, BLSE_MSG_MOUSE_MOVE, on_mouse_move, nullptr);
+    } else {
+        g.host->unsubscribe(g.host->context, token);
+        token = 0;
+    }
+}
+
 void BLSE_CALL on_mouse_move(const char*, const void* payload, size_t size, void*) {
     if (!g.bridge.is_screen_active() || g.console.is_open() || (!g.menu.is_open() && !g.barter.is_active())) return;
     char dxs[32] = {}, dys[32] = {}, xs[32] = {}, ys[32] = {};
@@ -3394,6 +3561,7 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
     }
 
     if (!g.bridge.is_screen_active()) return;
+    sync_mouse_move();
     g.suppress_next_key_down = false;
 
     if (g.vanilla_char_handoff && g.vanilla_char_handoff_timer > 0.0f) {
@@ -3477,8 +3645,7 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
     bool quick_take_hold = false;
     bool only_inv_menu = false;
     {
-        BLSE_BarterState& bst = *g.barter_buf;
-        std::memset(&bst, 0, sizeof(bst));
+        BLSE_BarterState& bst = *g.barter_buf; // BLSE clears it (about 96 KB: not twice, every frame)
         bst.struct_size = sizeof(bst);
         bool has_barter = false;
         if (g.menu_enabled && g.host && BLSE_HOST_HAS(g.host, barter_state) && g.host->barter_state) {
@@ -3569,11 +3736,13 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
     giltui::HudSnapshot live = snap; // plus the window-only selection state
     read_selection_state(live);
     {
-        giltui::SubtitleView sv;
+        static giltui::SubtitleView sv; // only the first `count` lines count
+        const int before = sv.count;
+        sv.count = 0;
         if (g.host && BLSE_HOST_HAS(g.host, subtitle_state) && g.host->subtitle_state) {
-            BLSE_SubtitleState st{};
+            static BLSE_SubtitleState st; // BLSE clears it
             st.struct_size = sizeof(st);
-            if (g.host->subtitle_state(g.host->context, &st)) {
+            if (g.host->subtitle_state(g.host->context, &st) && st.line_count > 0) {
                 sv.count = std::clamp(st.line_count, 0, static_cast<int>(BLSE_SUBTITLE_MAX_LINES));
                 for (int i = 0; i < sv.count; ++i) {
                     std::snprintf(sv.lines[i].text, sizeof(sv.lines[i].text), "%s", st.lines[i].text);
@@ -3584,13 +3753,13 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
                 }
             }
         }
-        g.hud.set_subtitles(sv);
+        if (sv.count || before) g.hud.set_subtitles(sv);
     }
     {
         giltui::TutorialPopupView tv;
         bool note_now = false;
         if (g.host && BLSE_HOST_HAS(g.host, sign_state) && g.host->sign_state) {
-            BLSE_SignState st{};
+            static BLSE_SignState st; // BLSE clears it
             st.struct_size = sizeof(st);
             if (g.host->sign_state(g.host->context, &st) && st.active) {
                 if (st.is_popup && st.text[0]) {
@@ -3646,10 +3815,11 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
         bool aiming_sights = false;
         giltui::FeedingBarView fv;
         giltui::ProgressBarView pv;
-        giltui::PickupPromptView pkv;
+        const giltui::PickupPromptView no_prompt;
+        const giltui::PickupPromptView* prompt = &no_prompt;
         std::vector<giltui::StatusEffectView> status_effects;
         if (g.host && BLSE_HOST_HAS(g.host, hud_live_state) && g.host->hud_live_state) {
-            BLSE_HudLiveState ls{};
+            static BLSE_HudLiveState ls; // BLSE clears it
             ls.struct_size = sizeof(ls);
             if (g.host->hud_live_state(g.host->context, &ls)) {
                 // Show crosshair interactable ring on doors, containers, pickups, props, switches, and
@@ -3695,9 +3865,8 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
                                                std::strcmp(pc.pickup_name, ls.pickup_name) == 0)) &&
                     (ls.pickup_active != 0 || pc.map_name == g.console_map_name);
 
-                if (cache_hit) {
-                    pkv = pc.view;
-                } else {
+                if (!cache_hit) {
+                    giltui::PickupPromptView pkv;
                     auto upper_str = [](const std::string& s) {
                         std::string out = s;
                         for (char& ch : out) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
@@ -3824,8 +3993,9 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
                     pc.has_look_target = has_look_target;
                     pc.read_gen = g.read_gen;
                     pc.map_name = g.console_map_name;
-                    pc.view = pkv;
+                    pc.view = std::move(pkv);
                 }
+                prompt = &pc.view;
                 if (g.status_widgets && ls.status_effect_count > 0) {
                     const int cnt = std::min(static_cast<int>(ls.status_effect_count), static_cast<int>(BLSE_MAX_STATUS_EFFECTS));
                     status_effects.reserve(static_cast<size_t>(cnt));
@@ -3892,7 +4062,7 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
         g.hud.set_aiming_sights(aiming_sights);
         g.hud.set_feeding_state(fv);
         g.hud.set_progress_bar(pv);
-        g.hud.set_pickup_prompt(pkv);
+        g.hud.set_pickup_prompt(*prompt);
         g.hud.set_status_effects(std::move(status_effects));
     }
 
@@ -4184,6 +4354,10 @@ void check_melee_stacking() {
 }
 
 void BLSE_CALL on_level_init(const char*, const void* payload, size_t size, void*) {
+    if (g.bridge.is_screen_active()) {
+        prepare_pictures();
+        if (g.enabled) g.menu.catalog().ensure_loaded(); // quests, stats, descriptions: once, not when the menu first opens
+    }
     install_sign_view_hook();
     install_item_touch_hook();
     install_item_drop_hook();
@@ -4256,6 +4430,7 @@ void BLSE_CALL on_engine_restart(const char*, const void*, size_t, void*) {
     g_melee_check_tried = false;
     g_item_touch_tried = false;
     g_item_drop_tried = false;
+    g.pictures_prepared = false;
 }
 
 void BLSE_CALL on_level_shutdown(const char*, const void*, size_t, void*) {
@@ -4441,6 +4616,18 @@ void BLSE_CALL cmd_toggle(int, const char* const*, const char*, void*) {
 
 void BLSE_CALL cmd_menu_open(int argc, const char* const* argv, const char*, void*) {
     if (!g.bridge.is_screen_active() || is_cutscene_suppressed()) return;
+    if (argc >= 3 && argv && argv[1] && argv[2] && g.front_drawing && std::strcmp(argv[1], "front") == 0) { // tests: "front <n>", the main menu's button
+        press_front_button(std::atoi(argv[2]));
+        return;
+    }
+    if (argc >= 3 && argv && argv[1] && argv[2] && g.menu.is_open()) { // tests: "key <key>", "at <x> <y>" (the mouse, on 1920 x 1080), "list 1"
+        if (std::strcmp(argv[1], "list") == 0) { g.menu.show_list(std::atoi(argv[2]) != 0); return; }
+        if (std::strcmp(argv[1], "key") == 0) { g.menu.on_key_down(argv[2], "game"); return; }
+        if (std::strcmp(argv[1], "at") == 0 && argc >= 4 && argv[3]) {
+            g.menu.on_mouse_move(0.0f, 0.0f, static_cast<float>(std::atof(argv[2])) / 1920.0f, static_cast<float>(std::atof(argv[3])) / 1080.0f);
+            return;
+        }
+    }
     giltui::MenuTab tab = giltui::MenuTab::Inventory;
     if (argc >= 2 && argv && argv[1]) {
         if (argv[1][0] == 'c' || argv[1][0] == 'C') tab = giltui::MenuTab::Character;
@@ -4720,7 +4907,6 @@ extern "C" BLSE_EXPORT int BLSE_CALL BLSE_PluginLoad(const BLSE_HostAPI* host) {
         host->subscribe(host->context, BLSE_MSG_KEY_DOWN, on_key_down, nullptr);
         host->subscribe(host->context, BLSE_MSG_HUD_CLICK, on_hud_click, nullptr);
         host->subscribe(host->context, BLSE_MSG_HUD_HOVER, on_hud_hover, nullptr);
-        host->subscribe(host->context, BLSE_MSG_MOUSE_MOVE, on_mouse_move, nullptr);
         host->subscribe(host->context, BLSE_MSG_HUD_TEXT_CHANGED, on_text_changed, nullptr);
         host->subscribe(host->context, BLSE_MSG_HUD_TEXT_SUBMIT, on_text_submit, nullptr);
         host->subscribe(host->context, BLSE_MSG_HUD_TEXT_CANCEL, on_text_cancel, nullptr);

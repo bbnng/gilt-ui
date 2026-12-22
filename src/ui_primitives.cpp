@@ -8,27 +8,73 @@ namespace giltui {
 
 namespace {
 
+inline uint32_t rotl32(uint32_t v, int r) { return (v << r) | (v >> (32 - r)); }
+
+// Two independent 32-bit lanes, a word at a time: this runs over every element's properties every
+// frame, and a 64-bit multiply per byte is slow in a 32-bit process.
 struct Hasher {
-    uint64_t h = 14695981039346656037ULL;
+    uint32_t a = 0x811C9DC5u, b = 0x84222325u;
+
+    void word(uint32_t v) {
+        a = rotl32((a ^ v) * 0x9E3779B1u, 13);
+        b = rotl32((b + v) * 0xC2B2AE3Du, 17) ^ 0x27D4EB2Fu;
+    }
 
     void bytes(const void* data, size_t len) {
         const auto* p = static_cast<const uint8_t*>(data);
-        for (size_t i = 0; i < len; ++i) {
-            h ^= static_cast<uint64_t>(p[i]);
-            h *= 1099511628211ULL;
+        uint32_t v;
+        for (; len >= 4; len -= 4, p += 4) {
+            std::memcpy(&v, p, 4);
+            word(v);
+        }
+        if (len) {
+            v = 0;
+            std::memcpy(&v, p, len);
+            word(v ^ static_cast<uint32_t>(len << 24));
         }
     }
 
     template <typename T>
     void val(const T& v) {
-        bytes(&v, sizeof(T));
+        if constexpr (sizeof(T) < 4) word(static_cast<uint32_t>(v));
+        else bytes(&v, sizeof(T));
     }
 
     void str(const char* s) {
         if (!s) s = "";
-        bytes(s, std::strlen(s) + 1);
+        const size_t len = std::strlen(s);
+        word(static_cast<uint32_t>(len));
+        bytes(s, len);
+    }
+
+    uint64_t value() const {
+        auto mix = [](uint32_t h) {
+            h ^= h >> 16; h *= 0x85EBCA6Bu;
+            h ^= h >> 13; h *= 0xC2B2AE35u;
+            return h ^ (h >> 16);
+        };
+        return (static_cast<uint64_t>(mix(b)) << 32) | mix(a ^ b);
     }
 };
+
+// FNV-1a of a name: only for the fixed random pattern of the stains, which must stay as it is.
+uint64_t name_seed(const char* s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (;; ++s) {
+        h ^= static_cast<uint8_t>(*s);
+        h *= 1099511628211ULL;
+        if (!*s) return h;
+    }
+}
+
+// "<prefix><suffix>" into id, cut to its size (what snprintf("%s.x") did, much cheaper).
+template <size_t N>
+void part_id(char (&id)[N], const char* prefix, const char* suffix) {
+    size_t n = 0;
+    while (*prefix && n + 1 < N) id[n++] = *prefix++;
+    while (*suffix && n + 1 < N) id[n++] = *suffix++;
+    id[n] = '\0';
+}
 
 constexpr float kPi = 3.14159265358979323846f;
 
@@ -40,6 +86,9 @@ float hash01(uint32_t a, uint32_t b) {
     h ^= h >> 15;
     return static_cast<float>(h & 0xFFFFFFu) / 16777215.0f;
 }
+
+// The fluid's clock: 60 steps a second.
+float vial_time(float time) { return std::floor(time * 60.0f) * (1.0f / 60.0f); }
 
 // Smoothstep of x clamped to 0..1.
 float smooth01(float x) {
@@ -122,6 +171,7 @@ void UiCanvas::end_frame() {
     }
     if (removed_any) {
         rebuild_index();
+        ++structure_gen_;
     }
 }
 
@@ -132,6 +182,7 @@ void UiCanvas::clear_all() {
         }
     }
     elements_.clear();
+    ++structure_gen_;
     if (!index_slots_.empty()) {
         std::fill(index_slots_.begin(), index_slots_.end(), -1);
     }
@@ -168,9 +219,9 @@ bool UiCanvas::measure_text(const char* str, int size_px, const char* face, int 
     hs.val(flags);
     hs.val(max_width);
     hs.val(line_spacing);
-    const size_t slot = static_cast<size_t>(hs.h) & (kMeasureCacheSlots - 1);
+    const size_t slot = static_cast<size_t>(hs.value()) & (kMeasureCacheSlots - 1);
     MeasureCacheEntry& ce = measure_cache_[slot];
-    if (ce.valid && ce.hash == hs.h && ce.size_px == clamped_px && ce.weight == weight &&
+    if (ce.valid && ce.hash == hs.value() && ce.size_px == clamped_px && ce.weight == weight &&
         ce.flags == flags && ce.max_width == max_width && ce.line_spacing == line_spacing &&
         ce.face == eff_face && ce.text == str) {
         w = ce.out_w;
@@ -181,7 +232,7 @@ bool UiCanvas::measure_text(const char* str, int size_px, const char* face, int 
                                 max_width, line_spacing, &w, &h) == 0) {
         return false;
     }
-    ce.hash = hs.h;
+    ce.hash = hs.value();
     ce.text = str;
     ce.face = eff_face;
     ce.size_px = clamped_px;
@@ -200,11 +251,12 @@ UiCanvas::ElementEntry* UiCanvas::mark_and_check(const char* id, uint64_t hash, 
     if (!id || !id[0]) return nullptr;
     Hasher id_hs;
     id_hs.str(id);
-    const uint64_t ih = id_hs.h;
+    const uint64_t ih = id_hs.value();
     int32_t idx = find_element(id, ih);
     if (idx >= 0) {
         ElementEntry& e = elements_[static_cast<size_t>(idx)];
         e.last_seen_gen = frame_gen_;
+        if (recording_) recording_->members.push_back(idx);
         if (e.content_hash == hash) return &e;
         e.content_hash = hash;
         ++frame_updates_;
@@ -223,9 +275,43 @@ UiCanvas::ElementEntry* UiCanvas::mark_and_check(const char* id, uint64_t hash, 
     elements_.push_back(std::move(ne));
     const int32_t new_idx = static_cast<int32_t>(elements_.size() - 1);
     index_insert(new_idx);
+    if (recording_) recording_->members.push_back(new_idx);
     ++frame_updates_;
     changed = true;
     return &elements_[static_cast<size_t>(new_idx)];
+}
+
+// A composite whose inputs are the same as when it was last drawn needs no work: its elements are only
+// marked as still in use. Removals move elements, so any since then means drawing it again.
+bool UiCanvas::keep_group(const char* prefix, uint64_t key) {
+    if (tx_active_ || force_in_menus_) {
+        Hasher hs;
+        hs.val(key); hs.val(force_in_menus_); hs.val(tx_active_);
+        hs.val(tx_ax_); hs.val(tx_ay_); hs.val(tx_dx_); hs.val(tx_dy_); hs.val(tx_scale_);
+        key = hs.value();
+    }
+    Group* group = nullptr;
+    for (Group& g : groups_) if (g.prefix == prefix) { group = &g; break; }
+    if (!group) {
+        if (groups_.size() >= kMaxGroups) return false;
+        if (groups_.capacity() < kMaxGroups) groups_.reserve(kMaxGroups); // recording_ points into it
+        groups_.emplace_back();
+        group = &groups_.back();
+        group->prefix = prefix;
+    }
+    if (group->key == key && group->structure_gen == structure_gen_ && group->width == vp_.width &&
+        group->height == vp_.height && group->ui_scale == vp_.ui_scale && !group->members.empty()) {
+        for (const int32_t idx : group->members) elements_[static_cast<size_t>(idx)].last_seen_gen = frame_gen_;
+        return true;
+    }
+    group->key = key;
+    group->structure_gen = structure_gen_;
+    group->width = vp_.width;
+    group->height = vp_.height;
+    group->ui_scale = vp_.ui_scale;
+    group->members.clear();
+    recording_ = group;
+    return false;
 }
 
 void UiCanvas::forget_props(ElementEntry& e) {
@@ -298,7 +384,7 @@ void UiCanvas::box(const char* id, float x, float y, float w, float h,
     hs.val(in_menus);
     hs.val(c.enabled); hs.val(c.x); hs.val(c.y); hs.val(c.w); hs.val(c.h);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     const bool kind_changed = (e->kind != 1);
@@ -339,7 +425,7 @@ void UiCanvas::line(const char* id, float x0, float y0, float x1, float y1,
     hs.val(x0); hs.val(y0); hs.val(x1); hs.val(y1);
     hs.val(color); hs.val(width); hs.val(z); hs.val(in_menus);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     e->kind = 2;
@@ -373,7 +459,7 @@ void UiCanvas::polygon(const char* id, const float* xy, size_t count,
     hs.bytes(pts, sizeof(float) * 2 * count);
     hs.val(color); hs.val(border); hs.val(strip); hs.val(z); hs.val(in_menus);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     e->kind = 3;
@@ -396,7 +482,7 @@ void UiCanvas::circle(const char* id, float cx, float cy, float radius,
     hs.val(cx); hs.val(cy); hs.val(radius);
     hs.val(color); hs.val(border); hs.val(z); hs.val(in_menus);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     e->kind = 4;
@@ -422,7 +508,7 @@ void UiCanvas::ring(const char* id, float cx, float cy, float radius, float inne
     hs.val(color); hs.val(border); hs.val(start_deg); hs.val(end_deg);
     hs.val(z); hs.val(in_menus);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     e->kind = 5;
@@ -449,9 +535,23 @@ void UiCanvas::sprite(const char* id, const char* path, float x, float y, float 
             c.h *= tx_scale_;
         }
     }
+    // BLSE takes no picture that begins or ends outside the screen: only the part on it is drawn.
+    if (rotate_deg == 0.0f && (x < 0.0f || y < 0.0f || x + w > 1.0f || y + h > 1.0f)) {
+        auto cut = [](float& from, float& size, float& t0, float& t1) {
+            const float a = clampf(from, 0.0f, 1.0f), b = clampf(from + size, 0.0f, 1.0f);
+            if (b <= a) return false;
+            const float per = (t1 - t0) / size;
+            t1 = t0 + (b - from) * per;
+            t0 += (a - from) * per;
+            from = a;
+            size = b - a;
+            return true;
+        };
+        if (!cut(x, w, u0, u1) || !cut(y, h, v0, v1)) return;
+    }
     Hasher path_hs;
     path_hs.str(path);
-    const uint64_t ph = path_hs.h;
+    const uint64_t ph = path_hs.value();
     Hasher hs;
     hs.val(7u);
     hs.val(ph); hs.val(x); hs.val(y); hs.val(w); hs.val(h);
@@ -459,7 +559,7 @@ void UiCanvas::sprite(const char* id, const char* path, float x, float y, float 
     hs.val(u0); hs.val(v0); hs.val(u1); hs.val(v1);
     hs.val(c.enabled); hs.val(c.x); hs.val(c.y); hs.val(c.w); hs.val(c.h);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     const bool kind_changed = (e->kind != 7);
@@ -494,11 +594,13 @@ void UiCanvas::text(const char* id, const char* str, float x, float y,
                     uint32_t color, int size_px, const char* face,
                     int weight, int flags, int align, int valign,
                     int z, float wrap_w, float line_spacing,
-                    bool in_menus, const ClipRect& clip) {
+                    bool in_menus, const ClipRect& clip, const TextArc* arc) {
     in_menus = in_menus || force_in_menus_;
     if (!ready() || !str) return;
     ClipRect c = clip;
+    TextArc a = arc ? *arc : TextArc{};
     if (tx_active_) {
+        a.radius *= tx_scale_;
         x = tx_ax_ + (x - tx_ax_) * tx_scale_ + tx_dx_;
         y = tx_ay_ + (y - tx_ay_) * tx_scale_ + tx_dy_;
         size_px = static_cast<int>(std::lround(static_cast<float>(size_px) * tx_scale_));
@@ -511,7 +613,7 @@ void UiCanvas::text(const char* id, const char* str, float x, float y,
         }
     }
     size_px = std::clamp(size_px, 8, 96);
-    if (optical_center_ && valign == 1 && vp_.height > 0) {
+    if (optical_center_ && valign == 1 && vp_.height > 0 && !arc) {
         // Offset of the letters' middle below the line box's middle, as a share of the font size, from
         // the faces' Windows metrics (tools: fontTools, usWinAscent/Descent, cap and x height).
         float k = 0.0f;
@@ -523,15 +625,19 @@ void UiCanvas::text(const char* id, const char* str, float x, float y,
     const float eff_ls = (line_spacing >= 0.5f && line_spacing <= 4.0f) ? line_spacing : 1.0f;
     Hasher font_hs;
     font_hs.str(face); font_hs.val(weight); font_hs.val(flags);
-    const uint64_t fh = font_hs.h;
+    const uint64_t fh = font_hs.value();
     Hasher hs;
     hs.val(6u);
     hs.str(str); hs.val(x); hs.val(y); hs.val(color); hs.val(size_px);
     hs.val(fh); hs.val(align); hs.val(valign);
     hs.val(z); hs.val(eff_wrap); hs.val(eff_ls); hs.val(in_menus);
     hs.val(c.enabled); hs.val(c.x); hs.val(c.y); hs.val(c.w); hs.val(c.h);
+    Hasher arc_hs;
+    arc_hs.val(a.radius); arc_hs.val(a.angle); arc_hs.val(a.spacing); arc_hs.val(a.inside);
+    const uint64_t ah = a.radius > 0.0f ? arc_hs.value() : 0;
+    hs.val(ah);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     const bool kind_changed = (e->kind != 6);
@@ -554,6 +660,10 @@ void UiCanvas::text(const char* id, const char* str, float x, float y,
         e->wrap_w = eff_wrap;
         e->line_spacing = eff_ls;
     }
+    if (e->arc_hash != ah) {
+        if (has_arc_text()) host_->hud_text_arc(host_->context, id, a.radius, a.angle, a.spacing, a.inside ? BLSE_ARC_INSIDE : 0);
+        e->arc_hash = ah;
+    }
     sync_common_props(*e, id, z, in_menus, &c);
 }
 
@@ -562,7 +672,7 @@ void UiCanvas::clickable(const char* id, bool enabled) {
     if (!BLSE_HOST_HAS(host_, hud_clickable) || !host_->hud_clickable) return;
     Hasher id_hs;
     id_hs.str(id);
-    const int32_t idx = find_element(id, id_hs.h);
+    const int32_t idx = find_element(id, id_hs.value());
     if (idx >= 0) {
         ElementEntry& e = elements_[static_cast<size_t>(idx)];
         if (e.has_clickable && e.clickable == enabled) return;
@@ -593,10 +703,10 @@ void UiCanvas::input(const char* id, float x, float y, float w, float h,
     max_chars = std::clamp(max_chars, 1, 255);
     Hasher font_hs;
     font_hs.str(face); font_hs.val(weight); font_hs.val(flags);
-    const uint64_t fh = font_hs.h;
+    const uint64_t fh = font_hs.value();
     Hasher hint_hs;
     hint_hs.str(hint ? hint : "");
-    const uint64_t hh = hint_hs.h;
+    const uint64_t hh = hint_hs.value();
     Hasher hs;
     hs.val(8u);
     hs.val(x); hs.val(y); hs.val(w); hs.val(h);
@@ -607,7 +717,7 @@ void UiCanvas::input(const char* id, float x, float y, float w, float h,
     hs.val(hh); hs.val(z); hs.val(in_menus);
     hs.val(fh); hs.val(align);
     bool changed = false;
-    ElementEntry* e = mark_and_check(id, hs.h, changed);
+    ElementEntry* e = mark_and_check(id, hs.value(), changed);
     if (!e || !changed) return;
 
     const bool kind_changed = (e->kind != 8);
@@ -671,7 +781,7 @@ void UiCanvas::feather_underlay(const char* prefix, float x, float y, float w, f
     const uint32_t tint = (step_color & 0xFFFFFF00u) |
                           static_cast<uint32_t>(std::lround(clampf(core * alpha, 0.0f, 1.0f) * 255.0f));
     char id[64];
-    std::snprintf(id, sizeof(id), "%s.sh", prefix);
+    part_id(id, prefix, ".sh");
     sprite(id, theme::kHudShadowPath, sx, sy, sw, sh, tint, z_base);
 }
 
@@ -679,6 +789,10 @@ void UiCanvas::soft_shadow(const char* prefix, float x, float y, float w, float 
                            float strength, float alpha, int z) {
     const float a = clampf(strength * alpha, 0.0f, 1.0f);
     if (a <= 0.004f || w < 0.0f || h < 0.0f || spread_y <= 0.0f) return;
+    Hasher key;
+    key.val(x); key.val(y); key.val(w); key.val(h); key.val(spread_y); key.val(a); key.val(z);
+    if (keep_group(prefix, key.value())) return;
+    const GroupEnd group_end{this};
     const uint32_t tint = static_cast<uint32_t>(std::lround(a * 255.0f));
     const float spread_x = spread_y * vp_.aspect();
     // Columns and rows: falloff, middle, falloff. The falloff starts inside the content (up to 45% of
@@ -692,7 +806,8 @@ void UiCanvas::soft_shadow(const char* prefix, float x, float y, float w, float 
     for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) {
             const float sw = xs[c + 1] - xs[c], sh = ys[r + 1] - ys[r];
-            std::snprintf(id, sizeof(id), "%s.s%d%d", prefix, r, c);
+            const char part[] = {'.', 's', static_cast<char>('0' + r), static_cast<char>('0' + c), '\0'}; // 0..2
+            part_id(id, prefix, part);
             if (sw <= 0.0f || sh <= 0.0f) continue;
             sprite(id, theme::kHudShadow9Path, xs[c], ys[r], sw, sh, tint, z, 0.0f, false,
                    us[c][0], us[r][0], us[c][1], us[r][1]);
@@ -742,15 +857,15 @@ void UiCanvas::sigil_drop(const char* prefix, float cx, float cy, float alpha, i
         pts_sh[(1 + i) * 2 + 1] = y + 1.5f * sy;
     }
 
-    std::snprintf(id, sizeof(id), "%s.sh", prefix);
+    part_id(id, prefix, ".sh");
     polygon(id, pts_sh, 1 + kArcPts, mul_alpha(theme::kInk, alpha), 0, false, z_base);
 
-    std::snprintf(id, sizeof(id), "%s.drp", prefix);
+    part_id(id, prefix, ".drp");
     polygon(id, pts, 1 + kArcPts, mul_alpha(theme::kBloodDropFill, alpha),
             mul_alpha(0x00000050u, alpha), false, z_base + 1);
 
     // Specular liquid glint
-    std::snprintf(id, sizeof(id), "%s.gl", prefix);
+    part_id(id, prefix, ".gl");
     circle(id, cx - 1.8f * sx, cy + 1.4f * sy, 1.35f * sy,
            mul_alpha(theme::kBloodDropGleam, alpha), 0, z_base + 2);
 }
@@ -761,6 +876,14 @@ void UiCanvas::vial_bar(const char* prefix, const VialBarSpec& s) {
         return;
     }
     if (s.alpha <= 0.005f) return;
+    Hasher key;
+    key.val(s.x); key.val(s.cy); key.val(s.value); key.val(s.trail); key.val(s.alpha); key.val(s.pulse);
+    key.val(vial_time(s.time)); key.val(s.slosh); key.val(s.wave_px); key.val(s.wave_speed); key.val(s.bubbles);
+    key.val(s.body_color); key.val(s.rim_color); key.val(s.shimmer_tint); key.val(s.meniscus_color);
+    key.val(s.bubble_color); key.val(s.trail_color); key.val(s.cap_color); key.val(s.z_base);
+    key.val(s.flip_x); key.val(s.flip_y); key.val(s.housing);
+    if (keep_group(prefix, key.value())) return;
+    const GroupEnd group_end{this};
     const VialHousing& hz = *s.housing;
     // The fluid fills the housing's glass window; the housing (metal, and what lies on the glass:
     // its shadows, streaks, ticks, dried blood) goes on top.
@@ -774,7 +897,7 @@ void UiCanvas::vial_bar(const char* prefix, const VialBarSpec& s) {
     // Low-level warning: the brass takes a faint red glow with the pulse
     const uint32_t tint = s.pulse > 0.01f ? lerp_color(0xFFFFFFFFu, 0xFF9488FFu, s.pulse * 0.40f) : 0xFFFFFFFFu;
     char id[64];
-    std::snprintf(id, sizeof(id), "%s.hs", prefix);
+    part_id(id, prefix, ".hs");
     const float u0 = s.flip_x ? 1.0f : 0.0f, u1 = s.flip_x ? 0.0f : 1.0f;
     const float v0 = s.flip_y ? 1.0f : 0.0f, v1 = s.flip_y ? 0.0f : 1.0f;
     sprite(id, hz.path, s.x - vp_.rx(hz.margin), s.cy - vp_.ry(hz.height * 0.5f + hz.margin),
@@ -791,7 +914,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
     // Cap ambient fluid ripple/caustic/bubble animation phase at 60 Hz so high-refresh displays
     // (144-300 FPS) avoid 3-5x redundant polygon/bubble updates per second while value/alpha/pulse
     // transitions still track at full native frame rate.
-    const float t = std::floor(s.time * 60.0f) * (1.0f / 60.0f);
+    const float t = vial_time(s.time);
 
     // Horizontally UV-crops an unrotated sprite to [clip_x0, clip_x1] without D3D9 scissor switches.
     auto cropped_sprite_x = [&](const char* sid, const char* path,
@@ -825,18 +948,18 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
     if (framed) {
         // 1-2. Inside the housing's window: dark smoked glass behind the fluid, rounded at both ends
         //      (the housing hides the corners); the housing casts the shadow.
-        std::snprintf(id, sizeof(id), "%s.tb", prefix);
+        part_id(id, prefix, ".tb");
         box(id, s.x, y0, s.w, s.h, mul_alpha(0x231B1894u, a), 0, s.z_base + 1, half_h,
             mul_alpha(0x0B0809B0u, a), BLSE_GRADIENT_VERTICAL);
     } else {
         // 1. Soft contact shadow
-        std::snprintf(id, sizeof(id), "%s.sh", prefix);
+        part_id(id, prefix, ".sh");
         box(id, s.x - dome_rx + sx, y0 + 2.0f * sy, s.w + dome_rx, s.h,
             mul_alpha(theme::kInk, a), 0, s.z_base, half_h, 0, BLSE_GRADIENT_NONE, false,
             ClipRect{ true, s.x + sx, y0, s.w + 4.0f * sx, s.h + 4.0f * sy });
 
         // 2. Clear, lightly smoked glass (the world shows through the empty part) with a faint gilt rim
-        std::snprintf(id, sizeof(id), "%s.tb", prefix);
+        part_id(id, prefix, ".tb");
         box(id, s.x - dome_rx, y0, s.w + dome_rx, s.h,
             mul_alpha(0x1A13146Cu, a), mul_alpha(0xC9A35C5Cu, a), s.z_base + 1, half_h,
             mul_alpha(0x0806077Cu, a), BLSE_GRADIENT_VERTICAL, false,
@@ -873,7 +996,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
 
     // 3. Delayed drain trail behind the fluid (straight cut, rounded only inside the dome)
     if (trl > val + 0.004f) {
-        std::snprintf(id, sizeof(id), "%s.tr", prefix);
+        part_id(id, prefix, ".tr");
         if (s.flip_x) {
             const float tr_w = reach * trl;
             const float tr_x = std::max(ix, ix_end - tr_w);
@@ -944,7 +1067,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
             body_c = lerp_color(body_c, theme::kBloodPulse, s.pulse * 0.30f);
             rim_c = lerp_color(rim_c, theme::kBloodPulse, s.pulse * 0.45f);
         }
-        std::snprintf(id, sizeof(id), "%s.fl", prefix);
+        part_id(id, prefix, ".fl");
         polygon(id, body, kRows * 2, mul_alpha(body_c, a), 0, true, s.z_base + 3);
 
         // 5. Wall rim & caustics — UV-cropped (zero D3D9 scissor switches) and grouped by texture
@@ -957,7 +1080,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
                 const float rclip_x = std::max(max_edge + 0.5f * sx, ccx);
                 const float rclip_w = ix_end - rclip_x;
                 if (rclip_w > 0.5f * sx) {
-                    std::snprintf(id, sizeof(id), "%s.rc", prefix);
+                    part_id(id, prefix, ".rc");
                     cropped_sprite_x(id, theme::kVialRimCapPath, ccx, iy, rx_in, ih,
                                      mul_alpha(rim_c, a), s.z_base + 5, 0.0f, 0.0f, 1.0f, 1.0f,
                                      rclip_x, rclip_x + rclip_w);
@@ -967,7 +1090,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
             const float rim_start = (max_edge <= clx ? clx : max_edge + 1.0f * sx);
             const float rim_w = rim_end - rim_start;
             if (rim_w > 1.0f * sx) {
-                std::snprintf(id, sizeof(id), "%s.rm", prefix);
+                part_id(id, prefix, ".rm");
                 cropped_sprite_x(id, theme::kVialRimPath, ix, iy, ix_end - ix, ih,
                                  mul_alpha(rim_c, a), s.z_base + 4, 0.0f, 0.0f, 1.0f, 1.0f,
                                  rim_start, rim_start + rim_w);
@@ -975,7 +1098,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
             const float level_x = fx + (wave_px + 1.0f + 5.0f * slosh) * sx;
             if (framed && level_x < clx - 0.5f * sx && rx_in > 0.0f) {
                 const float lx = std::max(level_x, ix);
-                std::snprintf(id, sizeof(id), "%s.lc", prefix);
+                part_id(id, prefix, ".lc");
                 cropped_sprite_x(id, theme::kVialRimCapPath, ix, iy, rx_in, ih,
                                  mul_alpha(rim_c, a), s.z_base + 5, 1.0f, 0.0f, 0.0f, 1.0f,
                                  lx, clx);
@@ -984,12 +1107,12 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
                 const float fl_x0 = max_edge + 1.0f * sx;
                 const float fl_x1 = fl_x0 + cw;
                 const float ua = std::fmod(t * 0.045f, 1.0f) * 0.5f;
-                std::snprintf(id, sizeof(id), "%s.ca", prefix);
+                part_id(id, prefix, ".ca");
                 cropped_sprite_x(id, theme::kVialShimmerPath, ix, iy, ix_end - ix, ih,
                                  mul_alpha(s.shimmer_tint, a * 0.85f), s.z_base + 6,
                                  ua + 0.5f, 0.0f, ua, 1.0f, fl_x0, fl_x1);
                 const float ub = std::fmod(t * 0.07f + 0.37f, 1.0f) * 0.5f;
-                std::snprintf(id, sizeof(id), "%s.cb", prefix);
+                part_id(id, prefix, ".cb");
                 cropped_sprite_x(id, theme::kVialShimmerPath, ix, iy, ix_end - ix, ih,
                                  mul_alpha(s.shimmer_tint, a * 0.50f), s.z_base + 6,
                                  ub, 1.0f, ub + 0.5f, 0.0f, fl_x0, fl_x1);
@@ -998,7 +1121,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
             if (framed && min_edge > ix + 0.5f * sx && rx_in > 0.0f) {
                 const float lclip_w = std::min(min_edge - 0.5f * sx, clx) - ix;
                 if (lclip_w > 0.5f * sx) {
-                    std::snprintf(id, sizeof(id), "%s.lc", prefix);
+                    part_id(id, prefix, ".lc");
                     cropped_sprite_x(id, theme::kVialRimCapPath, ix, iy, rx_in, ih,
                                      mul_alpha(rim_c, a), s.z_base + 5, 1.0f, 0.0f, 0.0f, 1.0f,
                                      ix, ix + lclip_w);
@@ -1007,14 +1130,14 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
             const float rim_start = framed ? clx : ix;
             const float rim_w = (min_edge >= ccx ? ccx : min_edge - 1.0f * sx) - rim_start;
             if (rim_w > 1.0f * sx) {
-                std::snprintf(id, sizeof(id), "%s.rm", prefix);
+                part_id(id, prefix, ".rm");
                 cropped_sprite_x(id, theme::kVialRimPath, ix, iy, ix_end - ix, ih,
                                  mul_alpha(rim_c, a), s.z_base + 4, 0.0f, 0.0f, 1.0f, 1.0f,
                                  rim_start, rim_start + rim_w);
             }
             const float level_x = fx - (wave_px + 1.0f + 5.0f * slosh) * sx;
             if (level_x > ccx + 0.5f * sx && rx_in > 0.0f) {
-                std::snprintf(id, sizeof(id), "%s.rc", prefix);
+                part_id(id, prefix, ".rc");
                 cropped_sprite_x(id, theme::kVialRimCapPath, ccx, iy, rx_in, ih,
                                  mul_alpha(rim_c, a), s.z_base + 5, 0.0f, 0.0f, 1.0f, 1.0f,
                                  ccx, std::min(level_x, ix_end));
@@ -1023,12 +1146,12 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
                 const float fl_x0 = ix;
                 const float fl_x1 = ix + cw;
                 const float ua = std::fmod(t * 0.045f, 1.0f) * 0.5f;
-                std::snprintf(id, sizeof(id), "%s.ca", prefix);
+                part_id(id, prefix, ".ca");
                 cropped_sprite_x(id, theme::kVialShimmerPath, ix, iy, ix_end - ix, ih,
                                  mul_alpha(s.shimmer_tint, a * 0.85f), s.z_base + 6,
                                  ua, 0.0f, ua + 0.5f, 1.0f, fl_x0, fl_x1);
                 const float ub = std::fmod(t * 0.07f + 0.37f, 1.0f) * 0.5f;
-                std::snprintf(id, sizeof(id), "%s.cb", prefix);
+                part_id(id, prefix, ".cb");
                 cropped_sprite_x(id, theme::kVialShimmerPath, ix, iy, ix_end - ix, ih,
                                  mul_alpha(s.shimmer_tint, a * 0.50f), s.z_base + 6,
                                  ub + 0.5f, 1.0f, ub, 0.0f, fl_x0, fl_x1);
@@ -1038,15 +1161,15 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
         // 6. Bubbles: each slot rises from the bottom, wobbles, and pops at the top.
         //    Idle/faded slots stay parked at alpha 0 so BLSE skips drawing them in O(1) without
         //    triggering HudOverlay::remove() + rebuild_index() + stable_sort() every ~0.3s.
-        Hasher seed_h;
-        seed_h.str(prefix);
-        const uint32_t seed = static_cast<uint32_t>(seed_h.h ^ (seed_h.h >> 32));
+        const uint64_t seed64 = name_seed(prefix);
+        const uint32_t seed = static_cast<uint32_t>(seed64 ^ (seed64 >> 32));
         const float bx_lo = s.flip_x ? (std::max(max_edge, clx) + 2.5f * sx) : (ix + 3.0f * sx);
         const float bx_hi = s.flip_x ? (ix_end - 3.0f * sx) : (std::min(min_edge, ccx) - 2.5f * sx);
         const int n_bub = std::clamp(s.bubbles, 0, 8);
         const bool can_bub = (bx_hi > bx_lo + 2.0f * sx);
         for (int i = 0; i < n_bub; ++i) {
-            std::snprintf(id, sizeof(id), "%s.bb%d", prefix, i);
+            const char part[] = {'.', 'b', 'b', static_cast<char>('0' + i), '\0'}; // 0..7
+            part_id(id, prefix, part);
             if (!can_bub) {
                 circle(id, ix, s.cy, 0.001f, 0x00000000u, 0, s.z_base + 7);
                 continue;
@@ -1076,7 +1199,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
 
         // 7. Bright meniscus line riding the surface (only while the surface is visible)
         if (surface_free) {
-            std::snprintf(id, sizeof(id), "%s.mn", prefix);
+            part_id(id, prefix, ".mn");
             polygon(id, surf, kRows * 2, mul_alpha(s.meniscus_color, a * 0.65f), 0, true, s.z_base + 7);
         }
     }
@@ -1088,12 +1211,12 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
             const float v0 = s.flip_y ? 1.0f : 0.0f, v1 = s.flip_y ? 0.0f : 1.0f;
             if (s.flip_x && stain_to > s.x) {
                 const float to = std::min(stain_to, x_end);
-                std::snprintf(id, sizeof(id), "%s.st", prefix);
+                part_id(id, prefix, ".st");
                 cropped_sprite_x(id, s.housing->stain_path, s.x, y0, s.w, s.h,
                                  mul_alpha(0xFFFFFFFFu, a), s.z_base + 8, u0, v0, u1, v1, s.x, to);
             } else if (!s.flip_x && stain_from < x_end) {
                 const float from = std::max(stain_from, s.x);
-                std::snprintf(id, sizeof(id), "%s.st", prefix);
+                part_id(id, prefix, ".st");
                 cropped_sprite_x(id, s.housing->stain_path, s.x, y0, s.w, s.h,
                                  mul_alpha(0xFFFFFFFFu, a), s.z_base + 8, u0, v0, u1, v1, from, x_end);
             }
@@ -1104,11 +1227,11 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
     // 8. Glass reflections over fluid and empty glass alike: a stretched straight section plus a
     //    dome drawn r wide and 2r tall so it stays round.
     if (x_dome > s.x) {
-        std::snprintf(id, sizeof(id), "%s.gl", prefix);
+        part_id(id, prefix, ".gl");
         sprite(id, theme::kVialGlassBodyPath, s.x, y0, x_dome - s.x, s.h,
                mul_alpha(0xFFFFFFFFu, a), s.z_base + 8);
     }
-    std::snprintf(id, sizeof(id), "%s.gd", prefix);
+    part_id(id, prefix, ".gd");
     sprite(id, theme::kVialGlassCapPath, x_dome, y0, x_end - x_dome, s.h,
            mul_alpha(0xFFFFFFFFu, a), s.z_base + 8);
 
@@ -1116,7 +1239,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
     const float cap_w = 5.0f * sx;
     const float cap_h = s.h + 4.0f * sy;
     const float cap_y = s.cy - cap_h * 0.5f;
-    std::snprintf(id, sizeof(id), "%s.cl", prefix);
+    part_id(id, prefix, ".cl");
     box(id, s.x - 1.0f * sx, cap_y, cap_w, cap_h,
         mul_alpha(lighten_color(cap_col, 0.20f), a),
         mul_alpha(0x0B0709C8u, a),
@@ -1124,7 +1247,7 @@ void UiCanvas::vial_tube(const char* prefix, const VialBarSpec& s, bool framed) 
         mul_alpha(0x5A4424F0u, a),
         BLSE_GRADIENT_VERTICAL);
 
-    std::snprintf(id, sizeof(id), "%s.cl2", prefix);
+    part_id(id, prefix, ".cl2");
     line(id, s.x + cap_w + 1.0f * sx, y0, s.x + cap_w + 1.0f * sx, y0 + s.h,
          mul_alpha(with_alpha(cap_col, 0xB0), a), 1, s.z_base + 9);
 }
@@ -1140,17 +1263,17 @@ void UiCanvas::medallion(const char* prefix, const MedallionSpec& m) {
         float pulse = 0.72f + 0.16f * m.breath;
         float gw = 104.0f * sx;
         float gh = 104.0f * sy;
-        std::snprintf(id, sizeof(id), "%s.glw", prefix);
+        part_id(id, prefix, ".glw");
         uint32_t gc = with_alpha(m.tint, static_cast<uint8_t>(std::clamp(pulse * m.alpha * 175.0f, 0.0f, 255.0f)));
         sprite(id, theme::kMedallionGlowPath, m.cx - gw * 0.5f, m.cy - gh * 0.5f, gw, gh, gc, m.z_base);
     }
 
     // 2. Obsidian backplate disc (r = 28px)
-    std::snprintf(id, sizeof(id), "%s.bk", prefix);
+    part_id(id, prefix, ".bk");
     circle(id, m.cx, m.cy, 28.0f * sy, mul_alpha(theme::kMedallionBack, m.alpha), 0, m.z_base + 3);
 
     // 3. Gilt bezel ring (r 30 -> 27.5)
-    std::snprintf(id, sizeof(id), "%s.bz", prefix);
+    part_id(id, prefix, ".bz");
     ring(id, m.cx, m.cy, 30.0f * sy, 27.5f * sy,
          mul_alpha(theme::kGilt, m.alpha), mul_alpha(0x00000060u, m.alpha),
          0.0f, 360.0f, m.z_base + 5);
@@ -1158,11 +1281,11 @@ void UiCanvas::medallion(const char* prefix, const MedallionSpec& m) {
     // 4. Real duration arc (ONLY when real timing is known; never faked)
     if (m.active && m.has_duration) {
         float rem = clampf(m.remaining, 0.0f, 1.0f);
-        std::snprintf(id, sizeof(id), "%s.atrk", prefix);
+        part_id(id, prefix, ".atrk");
         ring(id, m.cx, m.cy, 34.0f * sy, 32.0f * sy,
              mul_alpha(0xFFFFFF18u, m.alpha), 0, 0.0f, 360.0f, m.z_base + 4);
         if (rem > 0.005f) {
-            std::snprintf(id, sizeof(id), "%s.arc", prefix);
+            part_id(id, prefix, ".arc");
             ring(id, m.cx, m.cy, 34.0f * sy, 32.0f * sy,
                  mul_alpha(m.tint, m.alpha), 0, 0.0f, rem * 360.0f, m.z_base + 6);
 
@@ -1170,7 +1293,7 @@ void UiCanvas::medallion(const char* prefix, const MedallionSpec& m) {
             float rad = (rem * 360.0f - 90.0f) * (kPi / 180.0f);
             float bx = m.cx + 33.0f * sx * std::cos(rad);
             float by = m.cy + 33.0f * sy * std::sin(rad);
-            std::snprintf(id, sizeof(id), "%s.tip", prefix);
+            part_id(id, prefix, ".tip");
             circle(id, bx, by, 2.5f * sy, mul_alpha(lighten_color(m.tint, 0.35f), m.alpha), 0, m.z_base + 7);
         }
     }
@@ -1179,14 +1302,14 @@ void UiCanvas::medallion(const char* prefix, const MedallionSpec& m) {
     if (m.sprite_path && m.sprite_path[0]) {
         float sw = 50.0f * sx;
         float sh = 50.0f * sy;
-        std::snprintf(id, sizeof(id), "%s.ico", prefix);
+        part_id(id, prefix, ".ico");
         uint32_t scol = mul_alpha(0xFFFFFFFFu, m.alpha);
         sprite(id, m.sprite_path, m.cx - sw * 0.5f, m.cy - sh * 0.5f, sw, sh, scol, m.z_base + 4);
     }
 
     // 7. Tracked Cinzel caption beneath medallion (y = cy + 44px)
     if (m.caption && m.caption[0]) {
-        std::snprintf(id, sizeof(id), "%s.cap", prefix);
+        part_id(id, prefix, ".cap");
         text(id, m.caption, m.cx, m.cy + 44.0f * sy,
              mul_alpha(theme::kGiltCaption, m.alpha),
              vp_.font_px(13.0f), m.font_display, 700, 0, 1, 1, m.z_base + 8);
@@ -1201,11 +1324,11 @@ void UiCanvas::sprite_shadowed(const char* prefix, const char* path, float x, fl
     const float u0 = flip_x ? 1.0f : 0.0f, u1 = flip_x ? 0.0f : 1.0f;
     const float v0 = flip_y ? 1.0f : 0.0f, v1 = flip_y ? 0.0f : 1.0f;
 
-    std::snprintf(id, sizeof(id), "%s.sh", prefix);
+    part_id(id, prefix, ".sh");
     sprite(id, path, x + vp_.rx(shadow_dx_px), y + vp_.ry(shadow_dy_px), w, h,
            mul_alpha(theme::kSpriteShadow, alpha), z_base, 0.0f, false, u0, v0, u1, v1);
 
-    std::snprintf(id, sizeof(id), "%s.fg", prefix);
+    part_id(id, prefix, ".fg");
     sprite(id, path, x, y, w, h, mul_alpha(tint, alpha), z_base + 1, 0.0f, false, u0, v0, u1, v1);
 }
 
@@ -1248,11 +1371,11 @@ void UiCanvas::procedural_dagger(const char* prefix, float x, float y, float w, 
     uint32_t c = mul_alpha(tint, alpha);
     uint32_t b = mul_alpha(theme::kInk, alpha);
 
-    std::snprintf(id, sizeof(id), "%s.bl", prefix);
+    part_id(id, prefix, ".bl");
     polygon(id, blade, 5, c, b, false, z_base + 1);
-    std::snprintf(id, sizeof(id), "%s.gd", prefix);
+    part_id(id, prefix, ".gd");
     polygon(id, guard, 4, mul_alpha(theme::kGilt, alpha), b, false, z_base + 2);
-    std::snprintf(id, sizeof(id), "%s.hl", prefix);
+    part_id(id, prefix, ".hl");
     polygon(id, hilt, 4, mul_alpha(theme::kBoneDim, alpha), b, false, z_base + 1);
 }
 
@@ -1268,12 +1391,12 @@ void UiCanvas::needle_rule(const char* prefix, float cx, float y, float half_inn
     const uint32_t c_end = with_alpha(color, 0x00);
 
     if (half > gap) {
-        std::snprintf(id, sizeof(id), "%s.il", prefix);
+        part_id(id, prefix, ".il");
         box(id, cx - half, y0, half - gap, h, c_end, 0, z_base, 0.0f, c_mid, BLSE_GRADIENT_HORIZONTAL);
-        std::snprintf(id, sizeof(id), "%s.ir", prefix);
+        part_id(id, prefix, ".ir");
         box(id, cx + gap, y0, half - gap, h, c_mid, 0, z_base, 0.0f, c_end, BLSE_GRADIENT_HORIZONTAL);
     }
-    std::snprintf(id, sizeof(id), "%s.d", prefix);
+    part_id(id, prefix, ".d");
     diamond(id, cx, y, vp_.ry(2.5f), mul_alpha(color, alpha), 0, z_base + 1);
 }
 
@@ -1340,7 +1463,7 @@ void UiCanvas::stealth_eye(const char* prefix, float cx, float cy, float shown, 
             fill_xy[i * 4 + 0] = px; fill_xy[i * 4 + 1] = cy - dy;
             fill_xy[i * 4 + 2] = px; fill_xy[i * 4 + 3] = cy + dy;
         }
-        std::snprintf(id, sizeof(id), "%s.bg", prefix);
+        part_id(id, prefix, ".bg");
         polygon(id, fill_xy, kBgN * 2, mul_alpha(0x0A080C68u, shown * clampf(open_t / 0.25f, 0.0f, 1.0f)),
                 0, true, z_base - 1);
     }
@@ -1394,10 +1517,10 @@ void UiCanvas::stealth_eye(const char* prefix, float cx, float cy, float shown, 
     if (iris_a > 0.01f) {
         const float r_out = std::min(3.4f + 4.3f * open_t, std::max(3.4f, eye_h - 3.0f));
         const float r_in  = std::max(1.8f, r_out - 1.75f);
-        std::snprintf(id, sizeof(id), "%s.irs", prefix);
+        part_id(id, prefix, ".irs");
         ring(id, cx, cy, (r_out + 1.05f) * sy, std::max(0.8f, r_in - 1.05f) * sy,
              mul_alpha(theme::kEyeShade, iris_a), 0, 0.0f, 360.0f, z_base + 1);
-        std::snprintf(id, sizeof(id), "%s.ir", prefix);
+        part_id(id, prefix, ".ir");
         ring(id, cx, cy, r_out * sy, r_in * sy, mul_alpha(ink, iris_a), 0,
              0.0f, 360.0f, z_base + 2);
     }

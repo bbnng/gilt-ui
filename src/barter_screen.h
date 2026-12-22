@@ -7,6 +7,7 @@
 #include "menu_suite.h"
 #include "ui_kit.h"
 #include "ui_primitives.h"
+#include "ui_sound.h"
 
 #include <cstdint>
 #include <functional>
@@ -105,7 +106,7 @@ private:
     void sync_blur(bool want_blur);
     void sync_hover_key_blocks(bool block);
     void release_session();
-    void play_sound(const char* wav) const;
+    void play_sound(UiSound sound) const;
     void rebuild_rows();
     bool already_carried(const BLSE_BarterItem& item, const ItemCatalogMeta* meta) const;
     int visible_row_limit() const;
@@ -139,6 +140,7 @@ private:
     bool show_item_descriptions_ = true;
     float open_anim_ = 0.0f;
     float clock_ = 0.0f;
+    float take_all_sound_ = -1.0f; // when "take all" was last heard
     UiViewport last_vp_;
 
     // Pending quick-action triggered while hovering a container (executes once showloot arrives)

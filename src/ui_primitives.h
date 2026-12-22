@@ -55,6 +55,14 @@ struct ClipRect {
     float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
 };
 
+// Text laid along a circle (see blse_api.h, hud_text_arc). radius: a part of the screen height.
+struct TextArc {
+    float radius = 0.0f;
+    float angle = 0.0f;
+    float spacing = 0.0f;
+    bool inside = false;
+};
+
 // A horizontal test tube: flat open end with a gilt lip on the left, rounded glass dome on the
 // right. The fluid inside is animated: its leading surface ripples and sloshes, bubbles rise and
 // pop, and two caustic layers drift in opposite directions.
@@ -183,7 +191,9 @@ public:
               uint32_t color, int size_px, const char* face = theme::kFontDisplayPrimary,
               int weight = 400, int flags = 0, int align = 0, int valign = 0,
               int z = theme::kZHudText, float wrap_w = 0.0f, float line_spacing = 1.0f,
-              bool in_menus = false, const ClipRect& clip = {});
+              bool in_menus = false, const ClipRect& clip = {}, const TextArc* arc = nullptr);
+    // Text along a circle: x, y is its centre, the letters' middle runs at arc.radius. Needs BLSE 0.8.1.
+    bool has_arc_text() const { return host_ && BLSE_HOST_HAS(host_, hud_text_arc) && host_->hud_text_arc; }
 
     // Interactive menu primitives (retained & auto-GC'd).
     void clickable(const char* id, bool enabled = true);
@@ -269,6 +279,7 @@ private:
         int valign = 0;
         float wrap_w = 0.0f;
         float line_spacing = 1.0f;
+        uint64_t arc_hash = 0;
     };
 
     struct MeasureCacheEntry {
@@ -287,6 +298,24 @@ private:
 
     void vial_tube(const char* prefix, const VialBarSpec& spec, bool framed);
 
+    // A composite drawn under one prefix, and the elements it consists of.
+    struct Group {
+        std::string prefix;
+        uint64_t key = 0;
+        uint64_t structure_gen = 0;
+        int width = 0, height = 0;
+        float ui_scale = 0.0f;
+        std::vector<int32_t> members;
+    };
+    struct GroupEnd { // ends the recording keep_group started
+        UiCanvas* canvas;
+        ~GroupEnd() { canvas->recording_ = nullptr; }
+    };
+    static constexpr size_t kMaxGroups = 64;
+    // True: nothing changed since `prefix` was last drawn, its elements stay as they are. False: draw it
+    // (with a GroupEnd on the stack while doing so). Groups do not nest.
+    bool keep_group(const char* prefix, uint64_t key);
+
     int32_t find_element(const char* id, uint64_t id_hash) const;
     ElementEntry* mark_and_check(const char* id, uint64_t hash, bool& changed);
     void rebuild_index();
@@ -303,6 +332,9 @@ private:
     uint64_t frame_gen_ = 0;
     std::vector<ElementEntry> elements_;
     std::vector<int32_t> index_slots_;
+    std::vector<Group> groups_;
+    Group* recording_ = nullptr;
+    uint64_t structure_gen_ = 1; // changes when elements were removed
     std::vector<float> scratch_pts_;
     size_t frame_updates_ = 0;
 

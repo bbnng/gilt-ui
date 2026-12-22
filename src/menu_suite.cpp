@@ -144,11 +144,8 @@ int MenuSuite::hud_parts_mask_while_open() const {
            BLSE_HUD_PART_TARGET | BLSE_HUD_PART_WEAPON_LIST | BLSE_HUD_PART_SUBTITLES;
 }
 
-void MenuSuite::play_sound(const char* wav) const {
-    if (preview_mode_ || !host_ || !wav || !wav[0]) return;
-    if (BLSE_HOST_HAS(host_, play_ui_sound) && host_->play_ui_sound) {
-        host_->play_ui_sound(host_->context, wav, 0.55f, 100);
-    }
+void MenuSuite::play_sound(UiSound sound) const {
+    if (!preview_mode_) play_ui(host_, sound);
 }
 
 void MenuSuite::send_world_freeze(bool frozen) {
@@ -276,18 +273,21 @@ void MenuSuite::open(MenuTab tab) {
     modal_ = ModalKind::None;
     search_focused_ = false;
     if (!was_open) {
+        list_shown_ = false;
         tab_ = tab;
         pending_tab_ = tab;
         switching_tab_ = false;
         open_anim_ = 0.0f;
         tab_anim_ = 1.0f;
+        rose_.open();
+        rose_over_shell_ = false;
         if (tab == MenuTab::Tween) {
             tween_sel_ = -1;
             for (int i = 0; i < 4; ++i) tween_hover_[i] = 0.0f;
         }
         reset_staged_upgrades();
         acquire_input_and_world_freeze();
-        play_sound("interface/bubble_click_on.wav");
+        play_sound(UiSound::Open);
         request_snapshot();
     } else if (tab != tab_) {
         switch_tab(tab);
@@ -310,7 +310,7 @@ void MenuSuite::close() {
     j_search_dirty_override_ = true;
     reset_staged_upgrades();
     release_input_and_world_freeze();
-    play_sound("interface/bubble_click_off.wav");
+    play_sound(UiSound::Close);
 }
 
 void MenuSuite::force_close_for_game_event() {
@@ -362,10 +362,16 @@ void MenuSuite::switch_tab(MenuTab next) {
         host_->hud_focus(host_->context, nullptr);
     }
     clear_3d_scene();
-    play_sound("interface/highlight_sound.wav");
+    play_sound(UiSound::Page);
+}
+
+void MenuSuite::set_rose_sheet(bool on) {
+    if (on && !rose_on_) rose_.open();
+    rose_on_ = on;
 }
 
 void MenuSuite::set_open_for_preview(MenuTab tab) {
+    rose_.open();
     preview_mode_ = true;
     open_ = true;
     tab_ = tab;
@@ -528,7 +534,7 @@ void MenuSuite::apply_staged_upgrades() {
         dispatch_stat("humanity", staged_humanity_);
     }
     reset_staged_upgrades();
-    play_sound("interface/bubble_click_on.wav");
+    play_sound(UiSound::Confirm);
 }
 
 int MenuSuite::tween_dir_from_cursor(float rx, float ry) const {
@@ -550,7 +556,7 @@ void MenuSuite::open_inspect_modal_for_selected(bool play_sfx) {
     modal_item_cls_ = r.meta->classname;
     modal_item_name_ = r.meta->display_name;
     if (r.meta->is_readable) record_read_letter(r.meta->classname.c_str());
-    if (play_sfx) play_sound("interface/bubble_click_on.wav");
+    if (play_sfx) play_sound(r.meta->is_readable ? UiSound::Page : UiSound::Open);
 }
 
 void MenuSuite::open_inspect_modal_for_preview() {
@@ -876,7 +882,7 @@ void MenuSuite::run_primary_inventory_action() {
     }
     if (row.meta->is_consumable) {
         send_op(MenuOp::Use, row.meta->classname.c_str());
-        play_sound("interface/bubble_click_on.wav");
+        play_sound(UiSound::Blood);
         return;
     }
     if (row.meta->category == ItemCategory::Melee ||
@@ -886,7 +892,7 @@ void MenuSuite::run_primary_inventory_action() {
             return;
         }
         send_op(MenuOp::Equip, row.meta->classname.c_str());
-        play_sound("interface/bubble_click_on.wav");
+        play_sound(UiSound::Item);
         return;
     }
     open_inspect_modal_for_selected(true);
@@ -898,11 +904,11 @@ void MenuSuite::begin_drop_action() {
     if (!row.meta || !row.meta->is_droppable || row.meta->is_quest) {
         footer_error_ = "This item cannot be dropped.";
         footer_error_timer_ = 3.0f;
-        play_sound("interface/error.wav");
+        play_sound(UiSound::Denied);
         return;
     }
     send_op(MenuOp::Drop, row.meta->classname.c_str());
-    play_sound("interface/bubble_click_off.wav");
+    play_sound(UiSound::Drop);
 }
 
 // ---------------------------------------------------------------------------
@@ -953,7 +959,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
         }
         if (modal_ != ModalKind::None) {
             modal_ = ModalKind::None;
-            play_sound("interface/bubble_click_off.wav");
+            play_sound(UiSound::Close);
             return;
         }
         close();
@@ -963,7 +969,10 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
     if (in_text || search_focused_) return;
 
     if (modal_ == ModalKind::Inspect) {
-        if (k == "f" || k == "enter" || k == "space") modal_ = ModalKind::None;
+        if (k == "f" || k == "enter" || k == "space") {
+            modal_ = ModalKind::None;
+            play_sound(UiSound::Close);
+        }
         return;
     }
 
@@ -989,7 +998,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
                 activate_tween_dir(dir);
             } else {
                 tween_sel_ = dir;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
             return;
         }
@@ -1006,7 +1015,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
             const int n = static_cast<int>(ItemCategory::Count);
             const int delta = (k == "q") ? (n - 1) : 1;
             set_category(static_cast<ItemCategory>((static_cast<int>(category_) + delta) % n));
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         } else {
             switch_tab(tab_ == MenuTab::Character ? MenuTab::Journal : MenuTab::Character);
         }
@@ -1025,9 +1034,9 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
 
     if (tab_ == MenuTab::Inventory) {
         if (k == "w" || k == "uparrow") {
-            if (inv_selected_ > 0) { --inv_selected_; rebuild_inventory_view(); play_sound("interface/highlight_sound.wav"); }
+            if (inv_selected_ > 0) { --inv_selected_; rebuild_inventory_view(); play_sound(UiSound::Move); }
         } else if (k == "s" || k == "downarrow") {
-            if (inv_selected_ + 1 < static_cast<int>(filtered_items_.size())) { ++inv_selected_; rebuild_inventory_view(); play_sound("interface/highlight_sound.wav"); }
+            if (inv_selected_ + 1 < static_cast<int>(filtered_items_.size())) { ++inv_selected_; rebuild_inventory_view(); play_sound(UiSound::Move); }
         } else if (k == "pgup") {
             inv_selected_ = std::max(0, inv_selected_ - 10); rebuild_inventory_view();
         } else if (k == "pgdn") {
@@ -1035,11 +1044,11 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
         } else if (k == "a" || k == "leftarrow") {
             int c = (static_cast<int>(category_) + static_cast<int>(ItemCategory::Count) - 1) % static_cast<int>(ItemCategory::Count);
             set_category(static_cast<ItemCategory>(c));
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         } else if (k == "d" || k == "rightarrow") {
             int c = (static_cast<int>(category_) + 1) % static_cast<int>(ItemCategory::Count);
             set_category(static_cast<ItemCategory>(c));
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         } else if (k.size() == 1 && k[0] >= '1' && k[0] <= (category_ == ItemCategory::Firearms ? '5' : '4')) {
             // The columns from left to right (Firearms: Ammo is the 4th, Value the 5th)
             SortColumn sc = static_cast<SortColumn>(k[0] - '1');
@@ -1048,7 +1057,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
             if (sort_col_ == sc) sort_asc_ = !sort_asc_;
             else { sort_col_ = sc; sort_asc_ = (sc == SortColumn::Name || sc == SortColumn::Type); }
             rebuild_inventory_view();
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         } else if (k == "enter" || k == "kp_enter" || k == "space") {
             run_primary_inventory_action();
         } else if (k == "r") {
@@ -1058,30 +1067,30 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
         }
     } else if (tab_ == MenuTab::Journal) {
         if (k == "w" || k == "uparrow") {
-            if (j_selected_ > 0) { --j_selected_; rebuild_journal_view(); play_sound("interface/highlight_sound.wav"); }
+            if (j_selected_ > 0) { --j_selected_; rebuild_journal_view(); play_sound(UiSound::Move); }
         } else if (k == "s" || k == "downarrow") {
-            if (j_selected_ + 1 < static_cast<int>(journal_rows_.size())) { ++j_selected_; rebuild_journal_view(); play_sound("interface/highlight_sound.wav"); }
+            if (j_selected_ + 1 < static_cast<int>(journal_rows_.size())) { ++j_selected_; rebuild_journal_view(); play_sound(UiSound::Move); }
         } else if (k == "a" || k == "leftarrow") {
             set_journal_filter(static_cast<JournalFilter>((static_cast<int>(j_filter_) + 3) % 4));
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         } else if (k == "d" || k == "rightarrow") {
             set_journal_filter(static_cast<JournalFilter>((static_cast<int>(j_filter_) + 1) % 4));
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         } else if ((k == "z" || k == "x") && j_filter_ != JournalFilter::Letters) {
             j_hub_filter_ = (j_hub_filter_ + (k == "z" ? 4 : 1)) % 5;
             j_selected_ = 0;
             j_scroll_ = 0;
             rebuild_journal_view();
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         }
     } else if (tab_ == MenuTab::Upgrades) {
         const std::vector<int> discs = visible_upgrade_disciplines();
-        auto move_sound = [&]() { play_sound("interface/highlight_sound.wav"); };
+        auto move_sound = [&]() { play_sound(UiSound::Move); };
         if (k == "e" || k == "enter" || k == "kp_enter" || k == "space" || k == "=" || k == "kp_plus") {
-            if (stage_upgrade(upg_hover_kind_, upg_hover_idx_, +1)) play_sound("interface/bubble_click_on.wav");
-            else play_sound("interface/error.wav");
+            if (stage_upgrade(upg_hover_kind_, upg_hover_idx_, +1)) play_sound(UiSound::Confirm);
+            else play_sound(UiSound::Denied);
         } else if (k == "r" || k == "backspace" || k == "-" || k == "kp_minus") {
-            if (stage_upgrade(upg_hover_kind_, upg_hover_idx_, -1)) play_sound("interface/bubble_click_off.wav");
+            if (stage_upgrade(upg_hover_kind_, upg_hover_idx_, -1)) play_sound(UiSound::Close);
         } else if (k == "f") {
             if (staged_xp_spent() > 0) apply_staged_upgrades();
         } else if (k == "w" || k == "uparrow") {
@@ -1150,6 +1159,10 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
                 if (it != discs.end() && (it + 1) != discs.end()) { upg_hover_idx_ = *(it + 1); move_sound(); }
             }
         }
+    } else if (tab_ == MenuTab::Character && rose_on_) {
+        const char dir = (k == "w" || k == "uparrow") ? 'w' : (k == "s" || k == "downarrow") ? 's'
+                       : (k == "a" || k == "leftarrow") ? 'a' : (k == "d" || k == "rightarrow") ? 'd' : 0;
+        if (dir && rose_.move(snap_, dir)) play_sound(UiSound::Move);
     } else if (tab_ == MenuTab::Character) {
         std::vector<int> owned_discs;
         for (int i = 0; i < kNumDisciplines; ++i) {
@@ -1167,7 +1180,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
                 auto it = std::find(owned_discs.begin(), owned_discs.end(), char_hover_idx_);
                 if (it != owned_discs.end() && it != owned_discs.begin()) char_hover_idx_ = *(--it);
             }
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         } else if (k == "s" || k == "downarrow") {
             if (char_hover_kind_ == 0) {
                 int col = char_hover_idx_ / 3, row = char_hover_idx_ % 3;
@@ -1180,7 +1193,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
                 auto it = std::find(owned_discs.begin(), owned_discs.end(), char_hover_idx_);
                 if (it != owned_discs.end() && (it + 1) != owned_discs.end()) char_hover_idx_ = *(it + 1);
             }
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         } else if (k == "a" || k == "leftarrow") {
             if (char_hover_kind_ == 0) {
                 int col = char_hover_idx_ / 3, row = char_hover_idx_ % 3;
@@ -1192,7 +1205,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
                 char_hover_kind_ = 0;
                 char_hover_idx_ = 6;
             }
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         } else if (k == "d" || k == "rightarrow") {
             if (char_hover_kind_ == 0) {
                 int col = char_hover_idx_ / 3, row = char_hover_idx_ % 3;
@@ -1203,7 +1216,7 @@ void MenuSuite::on_key_down(const char* key_name, const char* context) {
                 if (col < 2) char_hover_idx_ = (col + 1) * 4 + row;
                 else if (!owned_discs.empty()) { char_hover_kind_ = 2; char_hover_idx_ = owned_discs[0]; }
             }
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         }
     }
 }
@@ -1261,7 +1274,7 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
 
     // Modal clicks (including clicking outside the modal card to dismiss)
     if (modal_ == ModalKind::Inspect) {
-        if (eid == "ms.mod.cl" || eid == "ms.mod.dim") { modal_ = ModalKind::None; play_sound("interface/bubble_click_off.wav"); return; }
+        if (eid == "ms.mod.cl" || eid == "ms.mod.dim") { modal_ = ModalKind::None; play_sound(UiSound::Close); return; }
         return;
     }
 
@@ -1281,6 +1294,7 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
     // Header tabs & Q/E caps (Character <-> Journal dossier)
     if (eid == "ms.tab.1") { switch_tab(MenuTab::Character); return; }
     if (eid == "ms.tab.2") { switch_tab(MenuTab::Journal); return; }
+    if (eid == "ms.rs.tab2" || eid == "ms.rs.kq.kc" || eid == "ms.rs.ke.kc") { switch_tab(MenuTab::Journal); return; }
     if (eid == "ms.kq.kc" || eid == "ms.ke.kc") {
         switch_tab(tab_ == MenuTab::Character ? MenuTab::Journal : MenuTab::Character);
         return;
@@ -1291,7 +1305,7 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
         int c = std::atoi(eid.c_str() + 7);
         if (c >= 0 && c < static_cast<int>(ItemCategory::Count)) {
             set_category(static_cast<ItemCategory>(c));
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         }
         return;
     }
@@ -1302,7 +1316,7 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
             if (sort_col_ == sc) sort_asc_ = !sort_asc_;
             else { sort_col_ = sc; sort_asc_ = (sc == SortColumn::Name || sc == SortColumn::Type); }
             rebuild_inventory_view();
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Page);
         }
         return;
     }
@@ -1329,7 +1343,7 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
         if (eid == "ms.up.reset") {
             if (staged_xp_spent() > 0) {
                 reset_staged_upgrades();
-                play_sound("interface/bubble_click_off.wav");
+                play_sound(UiSound::Close);
             }
             return;
         }
@@ -1347,12 +1361,12 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
             if (!focus_only || is_dbl) {
                 const int d = focus_only ? +1 : delta;
                 if (stage_upgrade(kind, idx, d)) {
-                    play_sound(d > 0 ? "interface/bubble_click_on.wav" : "interface/bubble_click_off.wav");
+                    play_sound(d > 0 ? UiSound::Confirm : UiSound::Close);
                 } else if (d > 0) {
-                    play_sound("interface/error.wav");
+                    play_sound(UiSound::Denied);
                 }
             } else {
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
             return true;
         };
@@ -1370,14 +1384,19 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
         if (eid == "ms.up.h") {
             upg_hover_kind_ = 3;
             upg_hover_idx_ = 0;
-            if (is_dbl && stage_upgrade(3, 0, +1)) play_sound("interface/bubble_click_on.wav");
-            else play_sound("interface/highlight_sound.wav");
+            if (is_dbl && stage_upgrade(3, 0, +1)) play_sound(UiSound::Confirm);
+            else play_sound(UiSound::Move);
             return;
         }
         return;
     }
 
     // Character clicks
+    if (tab_ == MenuTab::Character && rose_on_) {
+        const MenuFrame page(RoseSheet::frame(last_vp_));
+        if (rose_.point_at(snap_, page.to_ref_x(x), page.to_ref_y(y))) play_sound(UiSound::Move);
+        return;
+    }
     if (eid.rfind("ms.ch.a", 0) == 0 && eid.size() > 7 && std::isdigit(static_cast<unsigned char>(eid[7]))) {
         int idx = std::atoi(eid.c_str() + 7);
         if (idx >= 0 && idx < kNumAttributes) { char_hover_kind_ = 0; char_hover_idx_ = idx; }
@@ -1397,12 +1416,12 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
     // Journal clicks
     if (eid.rfind("ms.jf.", 0) == 0) {
         int f = std::atoi(eid.c_str() + 6);
-        if (f >= 0 && f <= 3) { set_journal_filter(static_cast<JournalFilter>(f)); play_sound("interface/highlight_sound.wav"); }
+        if (f >= 0 && f <= 3) { set_journal_filter(static_cast<JournalFilter>(f)); play_sound(UiSound::Page); }
         return;
     }
     if (eid.rfind("ms.jh.", 0) == 0) {
         int h = std::atoi(eid.c_str() + 6);
-        if (h >= 0 && h < 5) { j_hub_filter_ = h; j_selected_ = 0; j_scroll_ = 0; rebuild_journal_view(); play_sound("interface/highlight_sound.wav"); }
+        if (h >= 0 && h < 5) { j_hub_filter_ = h; j_selected_ = 0; j_scroll_ = 0; rebuild_journal_view(); play_sound(UiSound::Page); }
         return;
     }
     if (eid.rfind("ms.jr.", 0) == 0) {
@@ -1410,7 +1429,7 @@ void MenuSuite::on_hud_click(const char* id, const char* button, float x, float 
         int idx = j_scroll_ + slot;
         if (idx >= 0 && idx < static_cast<int>(journal_rows_.size())) {
             j_selected_ = idx;
-            play_sound("interface/highlight_sound.wav");
+            play_sound(UiSound::Move);
         }
         return;
     }
@@ -1426,7 +1445,7 @@ void MenuSuite::on_hud_hover(const char* id) {
             const int dir = std::atoi(hovered_id_.c_str() + 6);
             if (dir >= 0 && dir < 4 && dir != tween_sel_) {
                 tween_sel_ = dir;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
         }
         return;
@@ -1458,7 +1477,7 @@ void MenuSuite::on_hud_hover(const char* id) {
             const int idx = inv_scroll_ + slot;
             if (idx >= 0 && idx < static_cast<int>(filtered_items_.size()) && idx != inv_selected_) {
                 inv_selected_ = idx;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
         }
         return;
@@ -1489,9 +1508,14 @@ void MenuSuite::on_mouse_move(float dx, float dy, float x, float y) {
             const int qdir = tween_dir_from_cursor(rx, ry);
             if (qdir >= 0 && qdir != tween_sel_) {
                 tween_sel_ = qdir;
-                play_sound("interface/highlight_sound.wav");
+                play_sound(UiSound::Move);
             }
         }
+        return;
+    }
+    if (tab_ == MenuTab::Character && rose_on_ && modal_ == ModalKind::None) {
+        const MenuFrame mf(RoseSheet::frame(last_vp_));
+        if (rose_.point_at(snap_, mf.to_ref_x(x), mf.to_ref_y(y))) play_sound(UiSound::Move);
         return;
     }
     if (!scene_active_ || !scene_dragging_) return;
@@ -1705,6 +1729,8 @@ void MenuSuite::update_and_draw(UiCanvas& canvas, float dt) {
         if (switching_tab_) {
             tab_anim_ = std::max(0.0f, tab_anim_ - dt / 0.08f);
             if (tab_anim_ <= 0.001f) {
+                rose_over_shell_ = tab_ == MenuTab::Journal || tab_ == MenuTab::Upgrades;
+                if (pending_tab_ == MenuTab::Character) rose_.open();
                 tab_ = pending_tab_;
                 switching_tab_ = false;
                 rebuild_inventory_view();
@@ -1731,6 +1757,12 @@ void MenuSuite::update_and_draw(UiCanvas& canvas, float dt) {
         } else {
             clear_3d_scene();
         }
+    } else if (tab_ == MenuTab::Character && rose_on_) {
+        // Its wall covers the whole screen; next to the journal the journal's frame is under it while they swap.
+        const bool shell = switching_tab_ ? (pending_tab_ == MenuTab::Journal || pending_tab_ == MenuTab::Upgrades) : rose_over_shell_;
+        if (tab_anim_ < 1.0f && shell) draw_shell(canvas, alpha, y_off);
+        clear_3d_scene();
+        if (body_a > 0.01f) draw_rose_sheet(canvas, body_a, dt);
     } else {
         draw_shell(canvas, alpha, y_off);
         if (body_a > 0.01f) {
@@ -1771,6 +1803,25 @@ void draw_item_picture(UiCanvas& canvas, const MenuFrame& mf, const char* id, co
 // ---------------------------------------------------------------------------
 // Shared Character / Journal Dossier Shell (2 Tabs: CHARACTER | JOURNAL)
 // ---------------------------------------------------------------------------
+
+// The district the character is in: "Santa Monica (Pier)" is the Pier, "Santa Monica (Hub)" Santa Monica.
+std::string MenuSuite::place_name() const {
+    std::string area = catalog_.localized_map_name(snap_.map_name);
+    {
+        const size_t open_p = area.find('(');
+        const size_t close_p = area.rfind(')');
+        if (open_p != std::string::npos && close_p != std::string::npos && close_p > open_p + 1) {
+            std::string place = area.substr(open_p + 1, close_p - open_p - 1);
+            // "Santa Monica (Hub)": the street itself, so the district says more than "Hub".
+            if (place == "Hub") {
+                place = area.substr(0, open_p);
+                while (!place.empty() && place.back() == ' ') place.pop_back();
+            }
+            area = place;
+        }
+    }
+    return area;
+}
 
 void MenuSuite::draw_shell(UiCanvas& canvas, float alpha, float y_off) {
     const MenuFrame mf(canvas.viewport());
@@ -1859,20 +1910,7 @@ void MenuSuite::draw_shell(UiCanvas& canvas, float alpha, float y_off) {
     canvas.text("ms.hdr.id", ident, mf.x(156.0f), hdr_cy, mul_alpha(kReadableMuted, alpha),
                 mf.font(18.0f), font_detail_.c_str(), 400, BLSE_FONT_ITALIC, 0, 1, Z + 14);
 
-    std::string area = catalog_.localized_map_name(snap_.map_name);
-    {
-        const size_t open_p = area.find('(');
-        const size_t close_p = area.rfind(')');
-        if (open_p != std::string::npos && close_p != std::string::npos && close_p > open_p + 1) {
-            std::string place = area.substr(open_p + 1, close_p - open_p - 1);
-            // "Santa Monica (Hub)": the street itself, so the district says more than "Hub".
-            if (place == "Hub") {
-                place = area.substr(0, open_p);
-                while (!place.empty() && place.back() == ' ') place.pop_back();
-            }
-            area = place;
-        }
-    }
+    const std::string area = place_name();
     canvas.text("ms.hdr.ar", area.c_str(), mf.x(1764.0f), hdr_cy, mul_alpha(kReadableMuted, alpha),
                 mf.font(18.0f), font_detail_.c_str(), 400, BLSE_FONT_ITALIC, 2, 1, Z + 14);
 
@@ -2444,6 +2482,23 @@ void MenuSuite::draw_inventory_tab(UiCanvas& canvas, float alpha, float y_off, f
 // ---------------------------------------------------------------------------
 // Tab 2: Decluttered Character Sheet (Flat Wax Seal, Open Typography, 14 Feats)
 // ---------------------------------------------------------------------------
+
+void MenuSuite::draw_rose_sheet(UiCanvas& canvas, float alpha, float dt) {
+    RoseSheet::Page p;
+    p.snap = &snap_;
+    p.catalog = &catalog_;
+    p.clan = snap_.clan_name[0] ? snap_.clan_name : clan_name_from_id(snap_.clan_id);
+    p.place = place_name();
+    p.font_display = font_display_.c_str();
+    p.font_text = font_text_.c_str();
+    p.font_caps = font_caps_.c_str();
+    p.tab_does = tab_closes_menus_ ? "Close" : "Back";
+    p.hovered = &hovered_id_;
+    p.still = preview_mode_;
+    p.as_list = list_shown_ || (host_ && BLSE_HOST_HAS(host_, key_state) && host_->key_state &&
+                                host_->key_state(host_->context, "ALT") == 1); // either Alt
+    rose_.draw(canvas, p, alpha, dt);
+}
 
 void MenuSuite::draw_character_tab(UiCanvas& canvas, float alpha, float y_off) {
     const MenuFrame mf(canvas.viewport());
@@ -3174,19 +3229,7 @@ void MenuSuite::draw_tween_menu(UiCanvas& canvas, float alpha, float y_off, floa
     draw_flat_rail(canvas, mf, "ms.tw.fr", mf.x(120.0f), mf.x(1800.0f), mf.y(972.0f), 6.0f, false, alpha, Z + 10);
 
     const float fcy = mf.y(1014.0f);
-    std::string area = catalog_.localized_map_name(snap_.map_name);
-    {
-        const size_t open_p = area.find('(');
-        const size_t close_p = area.rfind(')');
-        if (open_p != std::string::npos && close_p != std::string::npos && close_p > open_p + 1) {
-            std::string place = area.substr(open_p + 1, close_p - open_p - 1);
-            if (place == "Hub") {
-                place = area.substr(0, open_p);
-                while (!place.empty() && place.back() == ' ') place.pop_back();
-            }
-            area = place;
-        }
-    }
+    const std::string area = place_name();
     char ident[128];
     if (!area.empty()) {
         std::snprintf(ident, sizeof(ident), "%s  \xC2\xB7  %s  \xC2\xB7  %s",

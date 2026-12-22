@@ -4,8 +4,10 @@
 #include "blse_api.h"
 #include "layout_config.h"
 #include "menu_data.h"
+#include "rose_sheet.h"
 #include "ui_kit.h"
 #include "ui_primitives.h"
+#include "ui_sound.h"
 
 #include <cstdint>
 #include <functional>
@@ -46,6 +48,11 @@ public:
     bool show_item_descriptions() const { return show_item_descriptions_; }
     // Tab on the Inventory, Character, Journal and Upgrades pages: closes the menu, or goes back to the Tween Menu.
     void set_tab_closes_menus(bool closes) { tab_closes_menus_ = closes; }
+    // The character page as a stained-glass window (experimental).
+    void set_rose_sheet(bool on);
+    const RoseSheet& rose_sheet() const { return rose_; }
+    void show_list(bool on) { list_shown_ = on; } // tests: as if Alt was held
+    bool list_shown_ = false;
 
     MenuCatalog& catalog() { return catalog_; }
     const MenuCatalog& catalog() const { return catalog_; }
@@ -136,7 +143,7 @@ private:
 
     void acquire_input_and_world_freeze();
     void release_input_and_world_freeze();
-    void play_sound(const char* wav) const;
+    void play_sound(UiSound sound) const;
     void request_snapshot();
     void send_op(MenuOp op, const char* classname);
     void send_world_freeze(bool frozen);
@@ -153,6 +160,8 @@ private:
     void draw_tween_menu(UiCanvas& canvas, float alpha, float y_off, float dt);
     void draw_inventory_tab(UiCanvas& canvas, float alpha, float y_off, float dt);
     void draw_character_tab(UiCanvas& canvas, float alpha, float y_off);
+    void draw_rose_sheet(UiCanvas& canvas, float alpha, float dt);
+    std::string place_name() const;
     void draw_journal_tab(UiCanvas& canvas, float alpha, float y_off);
     void draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off);
     void draw_modal(UiCanvas& canvas, float alpha);
@@ -264,6 +273,9 @@ private:
     // Character tab state
     int char_hover_kind_ = 0; // 0=attr, 1=ability, 2=disc
     int char_hover_idx_ = 0;
+    bool rose_on_ = false;
+    RoseSheet rose_;
+    bool rose_over_shell_ = false; // it came from the journal, whose frame stays under it while it fades in
 
     // Native Upgrades tab state (staged XP upgrades before Apply)
     int upg_hover_kind_ = 0; // 0=attr, 1=ability, 2=disc, 3=humanity

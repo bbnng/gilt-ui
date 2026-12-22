@@ -40,6 +40,9 @@ struct MenuFrame {
     float y(float py) const { return (oy + py * fit) / h; }
     float dw(float px) const { return (px * fit) / w; }
     float dh(float py) const { return (py * fit) / h; }
+    // A thin line: its top on a whole pixel, and never thinner than one.
+    float line_y(float py) const { return (std::round(oy + py * fit) + 0.25f) / h; }
+    float line_h() const { return std::max(1.0f, std::round(fit)) / h; }
 
     // Menu sizes are letter (em) sizes, as the layout was designed; BLSE (GDI) takes the line box's
     // height, which for Cinzel / Cormorant is ~1.36 em, so without this all menu text came out ~27% small.

@@ -149,6 +149,7 @@ private:
     bool linked_ = false;
     bool py_helper_installed_ = false;
     bool poll_requested_ = false;
+    int full_poll_in_ = 0; // short polls left before the next full one
     float poll_accum_ = 0.0f;
     uint32_t look_target_handle_ = BLSE_NO_ENTITY;
     char look_target_raw_[64] = {};

@@ -166,7 +166,9 @@ public:
     // World Pickup & Interactable Info prompt configuration and live frame input.
     void set_pickup_prompt_config(const PickupPromptConfig& cfg) { pickup_cfg_ = cfg; }
     const PickupPromptConfig& pickup_prompt_config() const { return pickup_cfg_; }
-    void set_pickup_prompt(const PickupPromptView& view) { pickup_in_ = view; }
+    void set_pickup_prompt(const PickupPromptView& view) {
+        if (view.active || pickup_in_.active) pickup_in_ = view;
+    }
     float pickup_prompt_alpha() const { return pickup_alpha_; }
     float dynamic_bars_alpha() const { return dynamic_bars_alpha_; }
     float dynamic_combat_alpha() const { return dynamic_combat_alpha_; }

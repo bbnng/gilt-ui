@@ -360,6 +360,7 @@ void MenuCatalog::ensure_loaded() {
     if (read_game_file("vdata/system/quests_chinatown.txt", text)) parse_quest_file(text.c_str(), "Chinatown");
     if (read_game_file("vdata/system/mapnames_localized.txt", text)) parse_map_names(text.c_str());
     if (read_game_file("vdata/system/stats.txt", text)) parse_stat_help(text.c_str());
+    if (read_game_file("vdata/system/clandoc000.txt", text)) parse_clan_docs(text.c_str());
     if (read_game_file("vdata/giltui/quest_objectives.txt", text)) parse_quest_objectives(text.c_str());
     if (read_game_file("vdata/giltui/item_descriptions.txt", text)) parse_item_descriptions(text.c_str());
 }
@@ -618,6 +619,32 @@ void MenuCatalog::parse_stat_help(const char* text) {
             }
         }
     }
+}
+
+void MenuCatalog::parse_clan_docs(const char* text) {
+    if (!text) return;
+    std::string clan;
+    const char* p = text;
+    while (*p) {
+        const char* eol = p;
+        while (*eol && *eol != '\n') ++eol;
+        const std::string line(p, eol);
+        p = *eol ? eol + 1 : eol;
+        std::string k, v;
+        if (parse_kv_line(line, k, v) < 2) continue;
+        const std::string kl = to_lower(k);
+        if (kl == "name") {
+            clan = to_lower(trim_copy(v)); // "Brujah " in the Unofficial Patch
+        } else if (kl == "description" && !clan.empty() && !v.empty()) {
+            clan_text_.emplace(clan, v); // the player's clans come before the other characters'
+            clan.clear();
+        }
+    }
+}
+
+std::string MenuCatalog::clan_text(const std::string& clan_name) const {
+    const auto it = clan_text_.find(to_lower(trim_copy(clan_name)));
+    return it != clan_text_.end() ? it->second : std::string();
 }
 
 void MenuCatalog::parse_item_vdata(const char* text, ItemCatalogMeta& meta) const {

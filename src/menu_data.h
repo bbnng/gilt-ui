@@ -211,6 +211,8 @@ public:
     const QuestDef* find_quest(const std::string& title) const;
     std::string localized_map_name(const std::string& map_name) const;
     std::string stat_help_text(const std::string& internal_name) const;
+    // What the game says about a clan (vdata/system/clandoc000.txt); empty if it says nothing.
+    std::string clan_text(const std::string& clan_name) const;
     int resolve_xp_award(const std::string& raw) const;
     // Returns a concise single-line Skyrim-style objective for the top-center quest banner
     // (override file -> curated 281-stage VTMB table -> smart runtime sentence condenser).
@@ -224,6 +226,7 @@ public:
     void parse_quest_objectives(const char* text);
     void parse_map_names(const char* text);
     void parse_stat_help(const char* text);
+    void parse_clan_docs(const char* text);
     void parse_item_descriptions(const char* text);
     void parse_item_vdata(const char* text, ItemCatalogMeta& meta) const;
 
@@ -243,6 +246,7 @@ private:
     std::unordered_map<std::string, size_t> quest_index_;
     std::unordered_map<std::string, std::string> map_names_;
     std::unordered_map<std::string, std::string> stat_help_;
+    std::unordered_map<std::string, std::string> clan_text_;
     std::unordered_map<std::string, std::string> item_desc_overrides_;
     std::unordered_map<std::string, std::string> quest_obj_overrides_;
 };
