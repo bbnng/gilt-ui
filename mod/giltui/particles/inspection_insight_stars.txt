@@ -1,0 +1,17 @@
+Particle
+{
+	frames       "36~48"
+	sprite       "ember4"
+	size         "2.8~3.8"
+	flat         "0"
+	movealign    "0"
+	rotation     "0"
+	z_speed      "10~17"
+	parent_speed "0"
+	depth_offset "5"
+	red          "245,255,236"
+	green        "182,208,164"
+	blue         "92,120,78"
+	color        "0,195,140,0"
+	mask         "0"
+}

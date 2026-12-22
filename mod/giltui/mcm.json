@@ -1,0 +1,319 @@
+{
+  "name": "GiltUI",
+  "version": "1.0",
+  "author": "bbnng",
+  "description": "Gothic anti-aliased UI overhaul for Vampire: The Masquerade - Bloodlines.",
+  "ini": "giltui.ini",
+  "live": true,
+  "pages": [
+    {
+      "name": "Interface",
+      "controls": [
+        { "type": "header", "label": "HUD & Subtitles", "column": 0 },
+        {
+          "type": "slider", "section": "HUD", "key": "ui_scale",
+          "label": "UI Scale", "min": 0.70, "max": 1.30, "step": 0.05, "decimals": 2, "suffix": "x", "default": "1.00",
+          "description": "Scales the GiltUI HUD, menus, dialogue box, and MCM live (0.70x to 1.30x)."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "hide_vanilla_hud",
+          "label": "Hide Vanilla HUD", "default": "1",
+          "description": "Suppresses the original Bloodlines HUD elements replaced by GiltUI."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "hide_use_icons",
+          "label": "Hide Interact Icons", "default": "1",
+          "description": "Hides the vanilla circular interact icons at the bottom of the screen (doors, radios, chests, computers, etc.)."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "hide_status_notices",
+          "label": "Hide Status Effect Notices", "default": "0",
+          "description": "Hides top-left text notices for status effects, trait buffs, Discipline activation/deactivation, and Obfuscate timer pauses independently of Status Effect Widgets."
+        },
+        {
+          "type": "slider", "section": "HUD", "key": "subtitle_duration",
+          "label": "Subtitle Duration", "min": 0.40, "max": 2.00, "step": 0.10, "decimals": 2, "suffix": "x", "default": "1.00",
+          "description": "Scales how long nearby NPC and cutscene subtitles remain on screen before fading out (0.40x faster to 2.00x longer)."
+        },
+
+        { "type": "header", "label": "Dialogue", "column": 0 },
+        {
+          "type": "toggle", "section": "Dialogue", "key": "enabled",
+          "label": "Dialogue Box Overhaul", "default": "1",
+          "description": "Replaces the game's conversation box with GiltUI's stylized dialogue interface."
+        },
+        {
+          "type": "toggle", "section": "Dialogue", "key": "mouse",
+          "label": "Clickable Dialogue Replies", "default": "1",
+          "description": "Enables cursor mode in conversations so you can hover and click dialogue choices directly."
+        },
+        {
+          "type": "toggle", "section": "Dialogue", "key": "stylized_fonts",
+          "label": "Stylized Dialogue Fonts", "default": "0",
+          "description": "Uses modernized gothic fonts and deep discipline tints for Persuasion, Seduction, Intimidation, Presence, Dominate, Dementation, and Malkavian replies (hides discipline text labels while keeping specialty diamonds)."
+        },
+
+        { "type": "header", "label": "Menus & Screens", "column": 1 },
+        {
+          "type": "toggle", "section": "Menu", "key": "enabled",
+          "label": "Unified Menu Suite", "default": "1",
+          "description": "Replaces vanilla Inventory, Character Sheet, and Quest Log with GiltUI's unified suite."
+        },
+        {
+          "type": "toggle", "section": "Menu", "key": "show_item_descriptions",
+          "label": "Show Item Descriptions", "default": "1",
+          "description": "Shows the description paragraph on the Inventory and Barter item detail card."
+        },
+        {
+          "type": "toggle", "section": "Menu", "key": "tab_closes_menus",
+          "label": "Tab Closes Menus", "default": "0",
+          "description": "Tab closes the Inventory, Character, Journal and Upgrades pages. Off: Tab goes back to the Tween Menu."
+        },
+        {
+          "type": "toggle", "section": "Creation", "key": "enabled",
+          "label": "Character Creation UI", "default": "1",
+          "description": "Overhauls the New Game questionnaire and character creation folio."
+        },
+
+        { "type": "header", "label": "Front-End & Blur", "column": 1 },
+        {
+          "type": "toggle", "section": "FrontEnd", "key": "enabled",
+          "label": "Front-End Overhaul", "default": "1",
+          "description": "Enables the custom Main Menu, Pause Menu, Loading Screens, and darkness transitions."
+        },
+        {
+          "type": "toggle", "section": "FrontEnd", "key": "pause_blur",
+          "label": "Pause Menu World Blur", "default": "1",
+          "description": "Shows the live blurred 3D world with a corner vignette behind the Pause Menu instead of static city artwork."
+        },
+        {
+          "type": "slider", "section": "FrontEnd", "key": "blur_strength",
+          "label": "World Blur Strength", "min": 0.00, "max": 1.00, "step": 0.05, "decimals": 2, "default": "0.35",
+          "description": "Controls how strongly the live 3D world blurs behind the Pause Menu, Tween Menu, Inventory, Character Sheet, and Journal (0.00 = off, 1.00 = heavy)."
+        }
+      ]
+    },
+    {
+      "name": "Dynamic HUD",
+      "controls": [
+        { "type": "header", "label": "General", "column": 0 },
+        {
+          "type": "toggle", "section": "HUD", "key": "dynamic_hud",
+          "label": "Enable Dynamic HUD", "default": "0",
+          "description": "Master toggle. Smoothly hides the selected HUD elements below whenever your weapon is sheathed and you are out of combat. Toasts, quest banners, subtitles, feeding, and lockpicking stay visible."
+        },
+
+        { "type": "header", "label": "Elements to Hide", "column": 0 },
+        {
+          "type": "toggle", "section": "HUD", "key": "dynamic_hide_bars",
+          "label": "Hide Health & Blood Bars", "default": "1",
+          "description": "Hides the Health and Blood vials while your weapon is sheathed and you are out of combat."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "dynamic_hide_combat",
+          "label": "Hide Weapon & Discipline", "default": "1",
+          "description": "Hides the Weapon, Ammo, and Discipline cluster while your weapon is sheathed and you are out of combat."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "dynamic_hide_crosshair",
+          "label": "Hide Crosshair", "default": "1",
+          "description": "Hides the center crosshair while your weapon is sheathed and you are out of combat."
+        },
+
+        { "type": "header", "label": "Crosshair Visibility", "column": 1 },
+        {
+          "type": "toggle", "section": "HUD", "key": "dynamic_xh_interact",
+          "label": "Show on Interactables", "default": "1",
+          "description": "Reveals the crosshair when pointing at doors, containers, pickups, or usable objects."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "dynamic_xh_npc",
+          "label": "Show on NPCs", "default": "1",
+          "description": "Reveals the crosshair when pointing at an NPC."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "dynamic_xh_stealth",
+          "label": "Show in Stealth", "default": "1",
+          "description": "Reveals the crosshair and sneak eye while crouched in stealth."
+        }
+      ]
+    },
+    {
+      "name": "Pickup Info",
+      "controls": [
+        { "type": "header", "label": "General", "column": 0 },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_info",
+          "label": "Enable Pickup Info", "default": "1",
+          "description": "Master toggle. Shows a stylized info prompt below the crosshair when aiming at ground pickups (weapons, armor, books, ammo, blood packs, keys, notes)."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_interact",
+          "label": "Show World Interactables", "default": "0",
+          "description": "Shows action-only prompts (e.g. [E] Open, [E] Read, [E] Lockpick, [E] Use) for non-item world interactables such as doors, notes, computers, telephones, and switches."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_grab",
+          "label": "Show Grabbable Props", "default": "0",
+          "description": "Shows a minimal [E] Grab prompt when aiming at throwable and grabbable physics props."
+        },
+
+        { "type": "header", "label": "Prompt Layout", "column": 0 },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_action",
+          "label": "Show Key & Action Verb", "default": "1",
+          "description": "Displays the bound keycap and action label (e.g. [E] Take, [E] Read, [E] Open) above the item name. Turn off for a minimal name-only look."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_rule",
+          "label": "Show Divider Line", "default": "1",
+          "description": "Displays the tapered gilded hairline divider beneath the item name."
+        },
+
+        { "type": "header", "label": "Item Details", "column": 1 },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_value",
+          "label": "Show Monetary Value", "default": "1",
+          "description": "Displays the item's monetary value (VALUE $N) in the detail row when applicable."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_stats",
+          "label": "Show Item Stats & Skills", "default": "1",
+          "description": "Displays relevant Bloodlines stats: weapon damage, armor rating, Dexterity penalty, blood restored, skill book ability & Research requirement, or occult bonus."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_category",
+          "label": "Show Item Category", "default": "1",
+          "description": "Displays the item type tag (Firearm, Melee, Armor, Ammo, Skill Book, Blood, Occult, Key, Document)."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "pickup_show_status",
+          "label": "Show Read & Status Badges", "default": "1",
+          "description": "Displays an eye icon on already-read skill books and notes, and OWNED / FULL badges when you already carry the item or max ammo."
+        }
+      ]
+    },
+    {
+      "name": "Highlights & Glow",
+      "controls": [
+        { "type": "header", "label": "Target Glow", "column": 0 },
+        {
+          "type": "toggle", "section": "HUD", "key": "glow_containers",
+          "label": "Container, Door & Prop Glow", "default": "1",
+          "description": "Shows a warm gilded outline glow around targeted containers, unlocked doors, and grabbable props, and a crimson outline around locked doors."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "glow_pickups",
+          "label": "Pickup Glow", "default": "1",
+          "description": "Shows a warm gilded outline glow around targeted ground pickups (weapons, lockpicks, items)."
+        },
+        { "type": "header", "label": "Appearance", "column": 1 },
+        {
+          "type": "slider", "section": "HUD", "key": "prop_glow",
+          "label": "Container, Door & Prop Intensity", "min": 0.00, "max": 1.00, "step": 0.05, "decimals": 2, "default": "0.45",
+          "description": "Controls the brightness and strength of the outline glow around targeted containers, doors, and grabbable props (0.00 = off, 1.00 = full)."
+        },
+        {
+          "type": "slider", "section": "HUD", "key": "pickup_glow",
+          "label": "Pickup Glow Intensity", "min": 0.00, "max": 1.00, "step": 0.05, "decimals": 2, "default": "0.45",
+          "description": "Controls the brightness and strength of the gilded outline glow around targeted ground item and weapon pickups (0.00 = off, 1.00 = full)."
+        }
+      ]
+    },
+    {
+      "name": "Gameplay",
+      "controls": [
+        { "type": "header", "label": "Items", "column": 0 },
+        {
+          "type": "toggle", "section": "Gameplay", "key": "drop_forward",
+          "label": "Drop Items in Front of You", "default": "1",
+          "description": "Dropped items land on the ground in front of you. Off: as in the original game, they start at your feet and often shoot up into the air."
+        },
+
+        { "type": "header", "label": "Weapons", "column": 1 },
+        {
+          "type": "toggle", "section": "MAIN", "key": "bStackableWeapons",
+          "label": "Carry Several Melee Weapons", "default": "0", "ini": "vtmb-tweaks.ini", "live": false,
+          "description": "Lets you carry more than one of the same melee weapon (bat, knife, katana...). Unofficial Patch setting (vtmb-tweaks.ini). Off: shops refuse to sell a second one. Restart the game to apply."
+        }
+      ]
+    },
+    {
+      "name": "Layout Editor",
+      "controls": [
+        { "type": "header", "label": "Visual Layout Editors", "column": 0 },
+        {
+          "type": "action", "label": "Edit HUD Layout", "button": "EDIT HUD",
+          "command": "giltui_layout hud",
+          "description": "Closes MCM and opens the interactive HUD Layout Editor: drag, resize, and flip (H / V) Health & Blood vials, Weapon & Discipline cluster, Notifications, Humanity Lost, Feeding Meter, Quest Banner, Subtitles, Weapon Selector, and Status Effects."
+        },
+        {
+          "type": "action", "label": "Edit Inventory & Barter Layout", "button": "EDIT MENU",
+          "command": "giltui_layout inventory",
+          "description": "Opens the interactive Inventory & Barter Layout Editor to drag and resize the Item List Panel (including independent width & height), 3D Item Preview Stage, and Item Detail Card."
+        },
+        {
+          "type": "action", "label": "Edit QuickLoot Layout", "button": "EDIT LOOT",
+          "command": "giltui_layout quickloot",
+          "description": "Opens the interactive QuickLoot Layout Editor to drag, resize, and flip (H / V) the floating QuickLoot card anywhere on screen."
+        },
+        { "type": "header", "label": "Layout Presets", "column": 1 },
+        {
+          "type": "choice", "section": "Layout", "key": "preset",
+          "label": "Active Preset", "choices": ["Default", "Preset 1", "Preset 2", "Preset 3"], "default": "Default",
+          "description": "Switches between saved layout presets immediately (Default restores the original GiltUI positions, sizes, and orientation)."
+        },
+        {
+          "type": "action", "label": "Save Current Layout to Preset", "button": "SAVE PRESET",
+          "command": "giltui_layout_save",
+          "description": "Saves your current HUD, Inventory/Barter, and QuickLoot positions, sizes, and flips into the selected preset slot."
+        },
+        {
+          "type": "action", "label": "Reset All Layouts to Default", "button": "RESET ALL",
+          "command": "giltui_layout_reset",
+          "description": "Resets every HUD, Inventory/Barter, and QuickLoot position, size, and flip back to GiltUI's defaults."
+        }
+      ]
+    },
+    {
+      "name": "Experimental",
+      "controls": [
+        { "type": "header", "label": "HUD Widgets", "column": 0 },
+        {
+          "type": "toggle", "section": "HUD", "key": "status_widgets",
+          "label": "Status Effect Widgets", "default": "0",
+          "description": "Experimental: displays SkyUI-style duration icons along the right edge of the screen for Strength, Dexterity, Stamina, Charisma, Wits, and Healing Rate. Text status notices can be toggled separately under Interface."
+        },
+
+        { "type": "header", "label": "Console", "column": 1 },
+        {
+          "type": "toggle", "section": "Console", "key": "enabled",
+          "label": "Console Overhaul", "default": "1",
+          "description": "Replaces the default developer console with a SkyUI-style bottom gothic console featuring command history, Tab autocomplete, and live world info."
+        }
+      ]
+    },
+    {
+      "name": "Previews & Tools",
+      "controls": [
+        { "type": "header", "label": "Live Previews", "column": 0 },
+        {
+          "type": "action", "label": "Toggle HUD Demo Mode", "button": "TOGGLE",
+          "command": "giltui_demo",
+          "description": "Toggles GiltUI's live HUD preview overlay for inspecting bars and widgets."
+        },
+        {
+          "type": "action", "label": "Toggle Dialogue Demo", "button": "TOGGLE",
+          "command": "giltui_dialog_demo",
+          "description": "Displays a sample multi-choice conversation inside GiltUI's dialogue box."
+        },
+        { "type": "header", "label": "Diagnostics", "column": 1 },
+        {
+          "type": "action", "label": "Print GiltUI Status", "button": "PRINT",
+          "command": "giltui_status",
+          "description": "Prints GiltUI runtime state, split-mode role, font status, and element count to the console."
+        }
+      ]
+    }
+  ]
+}

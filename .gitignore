@@ -1,0 +1,39 @@
+# Build output (build.cmd)
+build/
+mod/giltui/blse/plugins/
+*.obj
+*.res
+!mod/giltui/blse/merge/**/*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Written by the game
+mod/giltui/giltui.ini
+*.dmp
+*.log
+*.sav
+
+# Pictures and files taken from the game
+art/
+*.vpk
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.p12
+*.key
+credentials.json
+service-account.json
+
+# Release packages and editor/OS files
+*.zip
+*.lnk
+.vs/
+.vscode/
+.idea/
+__pycache__/
+Thumbs.db
+.DS_Store

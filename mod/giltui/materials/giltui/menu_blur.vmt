@@ -1,0 +1,7 @@
+"ScreenFeedback"
+{
+	"$basetexture" "_rt_FullFrameFB"
+	"$blur" "1"
+	"$ignorez" "1"
+	"$translucent" "1"
+}

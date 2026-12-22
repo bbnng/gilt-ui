@@ -1,0 +1,8 @@
+"UnlitGeneric"
+{
+	"$basetexture" "highlights/giltui_white"
+	"$color" "[1 1 1]"
+	"$nofog" "1"
+	"$model" "1"
+	"$decal" "1"
+}

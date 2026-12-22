@@ -1,0 +1,44 @@
+GiltUI
+Copyright (c) 2026 bigbannng
+https://github.com/bbnng/gilt-ui
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License version 3 only (GPL-3.0-only), as published by the Free Software
+Foundation, with the additional terms below. The full license text is in LICENSE.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+General Public License for more details.
+
+
+Additional terms (GNU GPL version 3, section 7)
+-----------------------------------------------
+
+Attribution (section 7(b)). Anyone conveying this program, or a work based on it, must keep the
+three lines at the top of this file (name, copyright and project address) in the work's legal
+notices, such as a NOTICE or README file. No in-game credit is required.
+
+
+Third-party material (not covered by the license above)
+-------------------------------------------------------
+
+1. BLSE Plugin Header
+   include/blse_api.h is the Bloodlines Script Extender (BLSE) plugin header, licensed under the
+   MIT License (see include/BLSE-LICENSE.txt).
+
+2. Fonts
+   mod/giltui/fonts/ holds Cinzel and Cormorant Garamond, and the GiltUI fonts, which are modified
+   versions of Cinzel, Cinzel Decorative, Cormorant Garamond, Grenze Gotisch, Lacquer, Playball and
+   Syne Tactile. All are licensed under the SIL Open Font License 1.1 (see the OFL-*.txt files there).
+
+3. Pictures from the games
+   The item pictures (mod/giltui/materials/giltui/item_icons.png), the weapon and Discipline
+   icons, the clan symbols and the game's logo come from, or are based on, Vampire: The
+   Masquerade - Bloodlines and the Unofficial Patch. The pictures of the main menu and the
+   loading screens (mod/giltui/materials/giltui/frontend/menu.jpg, loading_*.jpg) are artwork
+   from Vampire: The Masquerade - Coteries of New York and Shadows of New York. They belong to
+   their respective owners.
+
+
+Vampire: The Masquerade - Bloodlines and the Unofficial Patch belong to their respective owners.
+This project is not affiliated with or endorsed by them.
