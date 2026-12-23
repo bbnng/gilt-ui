@@ -27,16 +27,8 @@ const char* const kDisciplineNames[11] = {"animalism", "auspex", "celerity", "de
                                           "obfuscate", "potence", "presence", "protean", "thaumaturgy"};
 const char* const kDisciplineLabels[11] = {"Animalism", "Auspex", "Celerity", "Dementation", "Dominate", "Fortitude",
                                            "Obfuscate", "Potence", "Presence", "Protean", "Thaumaturgy"};
-// The same sums as the Character menu (menu_suite.cpp draw_character_tab); Soak's armour is 0 here.
-const CreationFeatDef kCreationFeats[14] = {
-    {"Unarmed", "strength", "brawl"},         {"Melee", "strength", "melee"},
-    {"Ranged", "perception", "firearms"},     {"Defense", "wits", "dodge"},
-    {"Soak", "stamina", "fortitude"},         {"Lockpicking", "dexterity", "security"},
-    {"Sneaking", "dexterity", "stealth"},     {"Hacking", "wits", "computer"},
-    {"Inspection", "perception", "investigation"}, {"Research", "intelligence", "academics"},
-    {"Persuasion", "charisma", "academics"},  {"Seduction", "appearance", "subterfuge"},
-    {"Intimidate", "intelligence", "intimidation"}, {"Haggle", "manipulation", "finance"},
-};
+const char* const kCreationFeatNames[14] = {"Unarmed", "Melee", "Ranged", "Defense", "Soak", "Lockpicking", "Sneaking", "Hacking",
+                                            "Inspection", "Research", "Persuasion", "Seduction", "Intimidate", "Haggle"};
 
 namespace {
 
@@ -258,9 +250,23 @@ std::string creation_clean_answer(const std::string& text) {
     return trim(s);
 }
 
-int creation_feat_value(const CreationFeatDef& f, const std::map<std::string, int>& values) {
-    const auto a = values.find(f.a), b = values.find(f.b);
-    return (a != values.end() ? std::max(0, a->second) : 0) + (b != values.end() ? std::max(0, b->second) : 0);
+int creation_feat_value(const FeatRule& rule, const std::map<std::string, int>& values) {
+    int sum = 0;
+    auto add = [&](const char* stat) {
+        const auto it = values.find(stat);
+        if (it != values.end()) sum += std::max(0, it->second);
+    };
+    for (int i : rule.attributes) add(kAttributeDefs[i].internal_name);
+    for (int i : rule.abilities) add(kAbilityDefs[i].internal_name);
+    for (int i : rule.disciplines) add(kDisciplineDefs[i].internal_name);
+    return sum;
+}
+
+bool feat_uses_trait(const FeatRule& rule, const std::string& stat) {
+    for (int i : rule.attributes) if (stat == kAttributeDefs[i].internal_name) return true;
+    for (int i : rule.abilities) if (stat == kAbilityDefs[i].internal_name) return true;
+    for (int i : rule.disciplines) if (stat == kDisciplineDefs[i].internal_name) return true;
+    return false;
 }
 
 // ---- state
@@ -1357,14 +1363,15 @@ void CreationUI::draw_traits(UiCanvas& canvas, const CreationView& v, float a) {
     }
     canvas.text("cc.t.fk", "AFFECTED FEATS", mf.x(616.0f), mf.y(734.0f), mul_alpha(kCaption, a), mf.font(12.5f), caps_face_, 700, 0, 0, 1, kZ + 4);
     int shown = 0;
-    for (const CreationFeatDef& f : kCreationFeats) {
-        if (stat.empty() || (stat != f.a && stat != f.b)) continue;
+    for (int feat = 0; feat < kNumFeats; ++feat) {
+        const FeatRule& f = feat_rule_of(v.catalog, feat);
+        if (stat.empty() || !feat_uses_trait(f, stat)) continue;
         if (shown >= 5) break;
         const float fy = 768.0f + 27.0f * static_cast<float>(shown);
         const int now = creation_feat_value(f, v.values);
         const int to = (target >= 0 && cur >= 0) ? now + (target - cur) : now;
         std::snprintf(id, sizeof(id), "cc.t.f%dn", shown);
-        canvas.text(id, f.label, mf.x(616.0f), mf.y(fy), mul_alpha(kMuted, a), mf.font(18.0f), text_face_, 400, 0, 0, 1, kZ + 4);
+        canvas.text(id, kCreationFeatNames[feat], mf.x(616.0f), mf.y(fy), mul_alpha(kMuted, a), mf.font(18.0f), text_face_, 400, 0, 0, 1, kZ + 4);
         char buf[24];
         if (to != now) std::snprintf(buf, sizeof(buf), "%d  \xE2\x86\x92  %d", now, to);
         else std::snprintf(buf, sizeof(buf), "%d", now);
@@ -1541,9 +1548,9 @@ void CreationUI::draw_begin(UiCanvas& canvas, const CreationView& v, float a) {
         const float fx = col == 0 ? 556.0f : 780.0f, vx = col == 0 ? 736.0f : kInR;
         const float fy = 400.0f + 42.0f * static_cast<float>(r);
         std::snprintf(id, sizeof(id), "cc.b.f%dn", i);
-        canvas.text(id, kCreationFeats[i].label, mf.x(fx), mf.y(fy), mul_alpha(kMuted, a), mf.font(19.0f), text_face_, 400, 0, 0, 1, kZ + 4);
+        canvas.text(id, kCreationFeatNames[i], mf.x(fx), mf.y(fy), mul_alpha(kMuted, a), mf.font(19.0f), text_face_, 400, 0, 0, 1, kZ + 4);
         if (!v.values_known) continue;
-        const int val = creation_feat_value(kCreationFeats[i], v.values);
+        const int val = creation_feat_value(feat_rule_of(v.catalog, i), v.values);
         char num[8];
         std::snprintf(num, sizeof(num), "%d", val);
         std::snprintf(id, sizeof(id), "cc.b.f%dv", i);

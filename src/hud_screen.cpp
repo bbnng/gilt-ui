@@ -546,12 +546,15 @@ void HudScreen::update_and_draw(UiCanvas& canvas, const HudSnapshot& live_snap, 
     const bool xh_except = (dyn_cfg_.xh_interact && interactable_in_) ||
                            (dyn_cfg_.xh_npc && (npc_target_in_ || (snap.look_target[0] != '\0'))) ||
                            (dyn_cfg_.xh_stealth && crouched);
-    const bool show_xh = xh_allowed && (!xh_hide_dyn || xh_except);
+    // In third person the middle of the screen is not where the player aims (above their head, mostly), and the game
+    // has no crosshair there either. Sneaking, the dot is the pupil of the eye and stays with it.
+    const bool dot_here = xh_on_ && (!third_person_in_ || xh_third_person_ || game_crosshair_in_);
+    const bool show_xh = xh_allowed && (!xh_hide_dyn || xh_except) && (dot_here || crouched);
     crosshair_alpha_ = exp_lerp(crosshair_alpha_, show_xh ? 1.0f : 0.0f, show_xh ? 16.0f : (xh_allowed ? 7.0f : 28.0f), dt);
     if (crosshair_alpha_ < 0.005f) crosshair_alpha_ = 0.0f;
 
     // Smoothly track interactable crosshair ring (doors, chests, pickups, props; never talkable NPCs).
-    const bool show_ring = interactable_in_ && show_xh;
+    const bool show_ring = interactable_in_ && show_xh && (dot_here || stealth_kill_in_);
     interact_ring_alpha_ = exp_lerp(interact_ring_alpha_, show_ring ? 1.0f : 0.0f, show_ring ? 18.0f : 14.0f, dt);
     if (interact_ring_alpha_ < 0.005f) interact_ring_alpha_ = 0.0f;
 

@@ -8,6 +8,7 @@
 // hidden and pressed for the player, and its 3D model stays on the right over the stage picture.
 
 #include "front_end.h"
+#include "menu_data.h"
 #include "ui_primitives.h"
 
 #include <map>
@@ -27,13 +28,7 @@ extern const int kCreationTraitCount;      // attributes and abilities
 extern const char* const kDisciplineNames[11];
 extern const char* const kDisciplineLabels[11];
 
-// A feat (the game's derived skill checks) and the two traits it adds up, as the Character menu shows them.
-struct CreationFeatDef {
-    const char* label;
-    const char* a;  // trait (stat name)
-    const char* b;  // trait or discipline (stat name)
-};
-extern const CreationFeatDef kCreationFeats[14];
+extern const char* const kCreationFeatNames[14]; // the game's derived skill checks, in the order of feat_rule_of
 
 struct CreationView {
     enum class Mode { None, Wizard, Sheet };
@@ -59,6 +54,7 @@ struct CreationView {
     std::vector<std::string> disciplines;  // the clan's (the sheet's visible ones)
     std::map<std::string, int> values;     // stat -> dots (from the world poll)
     bool values_known = false;
+    const MenuCatalog* catalog = nullptr;  // what the feats are made of
     bool have_acc = false;                 // Advanced Character Creation is loaded
     bool acc_open = false;                 // ... and its studio is open (GiltUI shows only its header)
     bool name_focus = false;               // the name field has the keyboard (its well was clicked)
@@ -162,7 +158,7 @@ int creation_pool_from_heading(const std::string& text);
 // "1. Answer a series of..." -> "Answer a series of..."; "<<< SPOILERS >>>" and a closing "?" removed.
 std::string creation_clean_answer(const std::string& text);
 // A feat's value from the trait values (missing traits count 0).
-int creation_feat_value(const CreationFeatDef& f, const std::map<std::string, int>& values);
+int creation_feat_value(const FeatRule& rule, const std::map<std::string, int>& values); // no armour yet
 
 } // namespace giltui
 

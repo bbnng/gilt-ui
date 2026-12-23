@@ -204,6 +204,7 @@ struct GiltUiState {
     std::vector<int> loading_bag;
     Clock::time_point last_ui_frame{};
     bool has_last_ui_frame = false;
+    int paints_without_frame = 0; // painted frames since the last game frame
 
     // Character creation (creation.h)
     giltui::CreationUI creation;
@@ -794,6 +795,10 @@ void load_settings() {
     load_hud_bool("dynamic_xh_npc",         g.dyn_hud.xh_npc,         true);
     load_hud_bool("dynamic_xh_stealth",     g.dyn_hud.xh_stealth,     true);
     g.hud.set_dynamic_hud_config(g.dyn_hud);
+    bool xh_on = true, xh_third = false;
+    load_hud_bool("crosshair",              xh_on,                    true);
+    load_hud_bool("crosshair_third_person", xh_third,                 false);
+    g.hud.set_crosshair_config(xh_on, xh_third);
 
     load_hud_bool("pickup_info",            g.pickup_cfg.enabled,       true);
     load_hud_bool("pickup_show_interact",   g.pickup_cfg.show_interact, false);
@@ -2177,8 +2182,15 @@ size_t cc_read_sheet(giltui::CreationView& v, const giltui::UiViewport& vp) {
     };
     if (!combos.empty()) {
         const std::string clan = giltui::lang::english_clan(combos[0].text);
-        for (const auto& c : kClanDisciplines)
-            if (_stricmp(clan.c_str(), c.clan) == 0) v.disciplines.assign(c.d, c.d + 3);
+        g.menu.catalog().ensure_loaded();
+        const std::vector<int> listed = g.menu.catalog().clan_disciplines(clan); // the game's clan file, with what mods changed
+        if (!listed.empty()) {
+            v.disciplines.clear();
+            for (int d : listed) v.disciplines.push_back(giltui::kDisciplineLabels[d]);
+        } else {
+            for (const auto& c : kClanDisciplines)
+                if (_stricmp(clan.c_str(), c.clan) == 0) v.disciplines.assign(c.d, c.d + 3);
+        }
     }
     std::vector<std::string>* lists[3] = {&v.clans, &v.genders, &v.histories};
     std::string* chosen[3] = {&v.clan, &v.gender, &v.history};
@@ -2189,6 +2201,7 @@ size_t cc_read_sheet(giltui::CreationView& v, const giltui::UiViewport& vp) {
             if (r.cls == "MenuItem" && str_starts(r.path, items) && path_depth(r.path) == path_depth(items) + 0) lists[c]->push_back(r.text);
     }
     v.info_stat = g.cc_info_sent;
+    v.catalog = &g.menu.catalog();
     v.values = g.cc_values;
     v.values_known = g.cc_values_known;
 
@@ -2859,6 +2872,9 @@ void sync_head_bob(bool on) {
 }
 
 void sync_mouse_move();
+bool popup_waits_for_frame();
+void screen_frame(float dt);
+
 void BLSE_CALL on_ui_frame(const char*, const void* payload, size_t size, void*) {
     if (!g.bridge.is_screen_active()) return;
     load_language_once();
@@ -3036,6 +3052,9 @@ void BLSE_CALL on_ui_frame(const char*, const void* payload, size_t size, void*)
             if (g.console.is_visible()) g.console.update_and_draw(g.canvas, build_console_context(), dt);
             if (g.transition.active()) g.transition.update_and_draw(g.canvas, just_finished_loading ? 0.0f : dt);
             g.canvas.end_frame();
+        } else if (popup_waits_for_frame()) {
+            tick_console_still(dt);
+            screen_frame(dt);
         }
         return;
     }
@@ -3613,6 +3632,7 @@ void verify_fonts_once() {
 
 void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
     float dt = step_dt();
+    g.paints_without_frame = 0;
     tick_console_still(dt);
 
     if (g.bridge.is_world_active()) {
@@ -3620,7 +3640,23 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
         g.menu_world.on_world_frame();
     }
 
-    if (!g.bridge.is_screen_active()) return;
+    if (g.bridge.is_screen_active()) screen_frame(dt);
+}
+
+// A tutorial popup pauses the game, and in one process the server then runs no frames: without this the popup would
+// never appear (the game's own is hidden) and the game would look frozen. Called at every painted frame.
+bool popup_waits_for_frame() {
+    // (In the split the world goes on, and at a high frame rate a few paints pass between two of its frames.)
+    const auto now = Clock::now();
+    if (++g.paints_without_frame < 3 || (g.has_last_frame && now - g.last_frame < std::chrono::milliseconds(100)) || !g.enabled || g.bridge.snapshot().in_level == 0) return false;
+    if (!g.host || !BLSE_HOST_HAS(g.host, sign_state) || !g.host->sign_state) return false;
+    static BLSE_SignState st; // BLSE clears it
+    st.struct_size = sizeof(st);
+    return g.host->sign_state(g.host->context, &st) && st.active;
+}
+
+// What the window shows during play: once per game frame, or per painted frame while a popup pauses the game.
+void screen_frame(float dt) {
     load_language_once();
     sync_mouse_move();
     g.suppress_next_key_down = false;
@@ -3874,6 +3910,7 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
         bool stealth_kill = false;
         bool npc_target = false;
         bool aiming_sights = false;
+        bool third_person = false, game_crosshair = false;
         giltui::FeedingBarView fv;
         giltui::ProgressBarView pv;
         const giltui::PickupPromptView no_prompt;
@@ -3883,6 +3920,8 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
             static BLSE_HudLiveState ls; // BLSE clears it
             ls.struct_size = sizeof(ls);
             if (g.host->hud_live_state(g.host->context, &ls)) {
+                third_person = ls.third_person != 0;
+                game_crosshair = ls.crosshair != 0;
                 // Show crosshair interactable ring on doors, containers, pickups, props, switches, and
                 // stealth-kill assassination targets (19=stealth_succeed, 20=stealth_chance),
                 // explicitly excluding talkable NPCs (CHudUseIcon 14=Talk_Female, 15=Talk_Male).
@@ -4123,6 +4162,7 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
         }
         g.hud.set_interactable(interactable, stealth_kill, npc_target);
         g.hud.set_aiming_sights(aiming_sights);
+        g.hud.set_view(third_person, game_crosshair);
         g.hud.set_feeding_state(fv);
         g.hud.set_progress_bar(pv);
         g.hud.set_pickup_prompt(*prompt);

@@ -116,7 +116,8 @@ float draw_key_prompt(UiCanvas& canvas, const MenuFrame& mf, const char* prefix,
                       const char* key, const char* label, float x, float cy, float alpha,
                       bool enabled, bool hovered, const char* text_face, int z);
 
-// The ruby pip strip (atlas pips): `value` of `max_pips` filled, square cells pip_h_ref tall.
+// The ruby pip strip (atlas pips): `value` of `max_pips` filled, square cells pip_h_ref tall. Points beyond
+// max_pips turn the first pips gold.
 void draw_pips(UiCanvas& canvas, const MenuFrame& mf, const char* prefix, float x, float y, float pip_h_ref,
                int value, int max_pips, float alpha, int z, bool pending = false);
 // Ruby pips with additional glowing-gold staged pips (`base_val` crimson + `staged_val` gold).

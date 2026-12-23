@@ -94,12 +94,6 @@ const chrome::AtlasUv& category_icon_uv(ItemCategory cat) {
     }
 }
 
-int xp_cost_for_next(const StatMetaInfo& def, int current) {
-    if (current >= 5) return 0;
-    if (current <= 0) return def.cost_new;
-    return current * def.cost_mult;
-}
-
 } // namespace
 
 void MenuSuite::init(const BLSE_HostAPI* host, ActionSender send_action, VanillaCharOpener open_vanilla_char) {
@@ -393,26 +387,7 @@ void MenuSuite::activate_tween_dir(int dir) {
 }
 
 std::vector<int> MenuSuite::visible_upgrade_disciplines() const {
-    bool show[kNumDisciplines] = {};
-    for (int i = 0; i < kNumDisciplines; ++i) {
-        if (snap_.disciplines[i] > 0 || staged_disc_[i] > 0) show[i] = true;
-    }
-    // Add the player's 3 native clan disciplines (even if currently rank 0).
-    // Indices in kDisciplineDefs: 0=Ani, 1=Aus, 2=Cel, 3=Dem, 4=Dom, 5=For, 6=Obf, 7=Pot, 8=Pre, 9=Pro, 10=Tha
-    switch (snap_.clan_id) {
-        case 2: show[2] = show[7] = show[8] = true; break;   // Brujah
-        case 3: show[0] = show[5] = show[9] = true; break;   // Gangrel
-        case 4: show[1] = show[3] = show[6] = true; break;   // Malkavian
-        case 5: show[0] = show[6] = show[7] = true; break;   // Nosferatu
-        case 6: show[1] = show[2] = show[8] = true; break;   // Toreador
-        case 7: show[1] = show[4] = show[10] = true; break;  // Tremere
-        case 8: show[4] = show[5] = show[8] = true; break;   // Ventrue
-        default: break;
-    }
-    std::vector<int> out;
-    for (int i = 0; i < kNumDisciplines; ++i) {
-        if (show[i]) out.push_back(i);
-    }
+    std::vector<int> out = character_disciplines(snap_);
     // The page has room for six (a player never has more without cheats): the keys must not reach hidden ones.
     if (out.size() > 6) out.resize(6);
     return out;
@@ -422,7 +397,7 @@ int MenuSuite::stat_base_value(int kind, int idx) const {
     if (kind == 0 && idx >= 0 && idx < kNumAttributes) return snap_.attributes[idx];
     if (kind == 1 && idx >= 0 && idx < kNumAbilities) return snap_.abilities[idx];
     if (kind == 2 && idx >= 0 && idx < kNumDisciplines) return snap_.disciplines[idx];
-    if (kind == 3) return std::clamp(snap_.humanity, 0, 10);
+    if (kind == 3) return std::clamp(snap_.humanity, 0, TraitRules::kMaxRank);
     return 0;
 }
 
@@ -435,24 +410,22 @@ int MenuSuite::stat_staged_value(int kind, int idx) const {
 }
 
 int MenuSuite::stat_max_value(int kind, int idx) const {
-    if (kind == 0 && idx == 5 && snap_.clan_id == 5) return 0; // Nosferatu Appearance locked at 0
-    if (kind == 3) return 10;
-    return 5;
+    return rules_.max_rank(kind, idx);
 }
 
 int MenuSuite::staged_xp_spent() const {
     int total = 0;
     for (int i = 0; i < kNumAttributes; ++i) {
-        for (int s = 0; s < staged_attr_[i]; ++s) total += stat_upgrade_cost(0, snap_.attributes[i] + s);
+        for (int s = 0; s < staged_attr_[i]; ++s) total += rules_.cost(0, i, snap_.attributes[i] + s);
     }
     for (int i = 0; i < kNumAbilities; ++i) {
-        for (int s = 0; s < staged_abl_[i]; ++s) total += stat_upgrade_cost(1, snap_.abilities[i] + s);
+        for (int s = 0; s < staged_abl_[i]; ++s) total += rules_.cost(1, i, snap_.abilities[i] + s);
     }
     for (int i = 0; i < kNumDisciplines; ++i) {
-        for (int s = 0; s < staged_disc_[i]; ++s) total += stat_upgrade_cost(2, snap_.disciplines[i] + s);
+        for (int s = 0; s < staged_disc_[i]; ++s) total += rules_.cost(2, i, snap_.disciplines[i] + s);
     }
     for (int s = 0; s < staged_humanity_; ++s) {
-        total += stat_upgrade_cost(3, std::clamp(snap_.humanity, 0, 10) + s);
+        total += rules_.cost(3, 0, stat_base_value(3, 0) + s);
     }
     return total;
 }
@@ -469,7 +442,7 @@ bool MenuSuite::can_stage_upgrade(int kind, int idx, int delta) const {
     if (delta < 0) return staged > 0;
     const int cur = base + staged;
     if (cur >= max_v) return false;
-    const int cost = stat_upgrade_cost(kind, cur);
+    const int cost = rules_.cost(kind, idx, cur);
     return cost > 0 && remaining_xp() >= cost;
 }
 
@@ -495,6 +468,14 @@ void MenuSuite::reset_staged_upgrades() {
 
 void MenuSuite::apply_staged_upgrades() {
     if (staged_xp_spent() <= 0) return;
+    // In one process the answer to each purchase is a new snapshot, before the next one is sent: what is still to
+    // be bought must not be counted against the experience that is left then.
+    uint8_t attr[kNumAttributes], abl[kNumAbilities], disc[kNumDisciplines];
+    std::copy(std::begin(staged_attr_), std::end(staged_attr_), attr);
+    std::copy(std::begin(staged_abl_), std::end(staged_abl_), abl);
+    std::copy(std::begin(staged_disc_), std::end(staged_disc_), disc);
+    const int hum = staged_humanity_;
+    reset_staged_upgrades();
     auto dispatch_stat = [&](const char* internal_name, int count) {
         if (!send_action_ || !internal_name || !internal_name[0] || count <= 0) return;
         MenuRequestMsg req;
@@ -505,18 +486,15 @@ void MenuSuite::apply_staged_upgrades() {
         send_action_(req);
     };
     for (int i = 0; i < kNumAttributes; ++i) {
-        if (staged_attr_[i] > 0) dispatch_stat(kAttributeDefs[i].internal_name, staged_attr_[i]);
+        if (attr[i] > 0) dispatch_stat(kAttributeDefs[i].internal_name, attr[i]);
     }
     for (int i = 0; i < kNumAbilities; ++i) {
-        if (staged_abl_[i] > 0) dispatch_stat(kAbilityDefs[i].internal_name, staged_abl_[i]);
+        if (abl[i] > 0) dispatch_stat(kAbilityDefs[i].internal_name, abl[i]);
     }
     for (int i = 0; i < kNumDisciplines; ++i) {
-        if (staged_disc_[i] > 0) dispatch_stat(kDisciplineDefs[i].internal_name, staged_disc_[i]);
+        if (disc[i] > 0) dispatch_stat(kDisciplineDefs[i].internal_name, disc[i]);
     }
-    if (staged_humanity_ > 0) {
-        dispatch_stat("humanity", staged_humanity_);
-    }
-    reset_staged_upgrades();
+    if (hum > 0) dispatch_stat("humanity", hum);
     play_sound(UiSound::Confirm);
 }
 
@@ -548,26 +526,19 @@ void MenuSuite::open_inspect_modal_for_preview() {
 
 void MenuSuite::apply_snapshot(const MenuSnapshot& snap) {
     snap_ = snap;
+    rules_.refresh(host_, snap_);
+    catalog_.refresh_prices(snap_);
     pending_item_cls_.clear();
-    // Drop any staged deltas that would now exceed available XP or max rank.
-    if (staged_xp_spent() > snap_.xp) {
-        reset_staged_upgrades();
-    } else {
-        for (int i = 0; i < kNumAttributes; ++i) {
-            const int cap = std::max(0, stat_max_value(0, i) - static_cast<int>(snap_.attributes[i]));
-            if (staged_attr_[i] > cap) staged_attr_[i] = static_cast<uint8_t>(cap);
-        }
-        for (int i = 0; i < kNumAbilities; ++i) {
-            const int cap = std::max(0, 5 - static_cast<int>(snap_.abilities[i]));
-            if (staged_abl_[i] > cap) staged_abl_[i] = static_cast<uint8_t>(cap);
-        }
-        for (int i = 0; i < kNumDisciplines; ++i) {
-            const int cap = std::max(0, 5 - static_cast<int>(snap_.disciplines[i]));
-            if (staged_disc_[i] > cap) staged_disc_[i] = static_cast<uint8_t>(cap);
-        }
-        const int hcap = std::max(0, 10 - std::clamp(snap_.humanity, 0, 10));
-        if (staged_humanity_ > hcap) staged_humanity_ = static_cast<uint8_t>(hcap);
-    }
+    // Staged points above what can be bought now go, then all of them if the experience is no longer enough.
+    auto keep = [&](int kind, int i, uint8_t& staged) {
+        const int cap = std::max(0, stat_max_value(kind, i) - stat_base_value(kind, i));
+        if (staged > cap) staged = static_cast<uint8_t>(cap);
+    };
+    for (int i = 0; i < kNumAttributes; ++i) keep(0, i, staged_attr_[i]);
+    for (int i = 0; i < kNumAbilities; ++i) keep(1, i, staged_abl_[i]);
+    for (int i = 0; i < kNumDisciplines; ++i) keep(2, i, staged_disc_[i]);
+    keep(3, 0, staged_humanity_);
+    if (staged_xp_spent() > snap_.xp) reset_staged_upgrades();
     for (int i = 0; i < snap_.quest_count; ++i) {
         const MenuQuestState& qs = snap_.quests[i];
         if (!qs.title[0]) continue;
@@ -2471,6 +2442,7 @@ void MenuSuite::draw_rose_sheet(UiCanvas& canvas, float alpha, float dt) {
     RoseSheet::Page p;
     p.snap = &snap_;
     p.catalog = &catalog_;
+    p.rules = &rules_;
     p.clan = snap_.clan_name[0] ? snap_.clan_name : clan_name_from_id(snap_.clan_id);
     p.place = place_name();
     p.font_display = font_display_.c_str();
@@ -2523,7 +2495,7 @@ void MenuSuite::draw_character_tab(UiCanvas& canvas, float alpha, float y_off) {
     canvas.text("ms.ch.hl", "HUMANITY", mf.x(188.0f), mf.y(626.0f) + y_off,
                 mul_alpha(theme::kGiltCaption, alpha), mf.font(13.0f), font_display_.c_str(), 700, 0, 0, 1, Z + 5);
     char hbuf[16];
-    std::snprintf(hbuf, sizeof(hbuf), "%d / 10", std::clamp(snap_.humanity, 0, 10));
+    std::snprintf(hbuf, sizeof(hbuf), "%d / %d", stat_base_value(3, 0), stat_max_value(3, 0));
     canvas.text("ms.ch.hv", hbuf, mf.x(516.0f), mf.y(626.0f) + y_off,
                 mul_alpha(theme::kBone, alpha), mf.font(20.0f), font_text_.c_str(), 700, 0, 2, 1, Z + 5);
     draw_pips(canvas, mf, "ms.ch.h1", mf.x(188.0f), mf.y(648.0f) + y_off, 18.0f,
@@ -2658,17 +2630,21 @@ void MenuSuite::draw_character_tab(UiCanvas& canvas, float alpha, float y_off) {
     // Open borderless Selected Trait Detail section (top hairline divider instead of nested box)
     const StatMetaInfo* cur_def = &kAttributeDefs[0];
     int cur_val = 0;
+    int cur_idx = 0;
     if (char_hover_kind_ == 0) {
         int i = std::clamp(char_hover_idx_, 0, kNumAttributes - 1);
         cur_def = &kAttributeDefs[i];
+        cur_idx = i;
         cur_val = snap_.attributes[i];
     } else if (char_hover_kind_ == 1) {
         int i = std::clamp(char_hover_idx_, 0, kNumAbilities - 1);
         cur_def = &kAbilityDefs[i];
+        cur_idx = i;
         cur_val = snap_.abilities[i];
     } else {
         int i = std::clamp(char_hover_idx_, 0, kNumDisciplines - 1);
         cur_def = &kDisciplineDefs[i];
+        cur_idx = i;
         cur_val = snap_.disciplines[i];
     }
 
@@ -2677,11 +2653,13 @@ void MenuSuite::draw_character_tab(UiCanvas& canvas, float alpha, float y_off) {
     canvas.text("ms.ch.dtn", cur_def->display_name, mf.x(588.0f), mf.y(758.0f) + y_off,
                 mul_alpha(theme::kBone, alpha), mf.font(22.0f), font_display_.c_str(), 700, 0, 0, 1, Z + 5);
 
-    int next_cost = xp_cost_for_next(*cur_def, cur_val);
+    const int cur_max = stat_max_value(char_hover_kind_, cur_idx);
+    const int next_cost = rules_.cost(char_hover_kind_, cur_idx, cur_val);
     char cbuf[64];
-    if (cur_val >= 5) std::snprintf(cbuf, sizeof(cbuf), "MAXED  (5 / 5)");
+    if (cur_max == 0) std::snprintf(cbuf, sizeof(cbuf), "CLAN LOCKED");
+    else if (cur_val >= cur_max) std::snprintf(cbuf, sizeof(cbuf), "MAXED  (%d / %d)", cur_val, cur_max);
     else std::snprintf(cbuf, sizeof(cbuf), "RAISE TO %d:  %d XP", cur_val + 1, next_cost);
-    uint32_t cost_col = (cur_val >= 5) ? theme::kGiltCaption : (snap_.xp >= next_cost ? theme::kGilt : kReadableMuted);
+    uint32_t cost_col = (cur_val >= cur_max) ? theme::kGiltCaption : (snap_.xp >= next_cost ? theme::kGilt : kReadableMuted);
     canvas.text("ms.ch.dtc", cbuf, mf.x(1366.0f), mf.y(758.0f) + y_off,
                 mul_alpha(cost_col, alpha), mf.font(16.0f), font_text_.c_str(), 700, 0, 2, 1, Z + 5);
 
@@ -2761,28 +2739,8 @@ void MenuSuite::draw_character_tab(UiCanvas& canvas, float alpha, float y_off) {
     canvas.text("ms.ch.fth", "FEATS", mf.x(1412.0f), mf.y(feat_top_ref) + y_off,
                 mul_alpha(theme::kBone, alpha), mf.font(21.0f), font_display_.c_str(), 700, 0, 0, 1, Z + 5);
 
-    const auto& A = snap_.attributes;
-    const auto& B = snap_.abilities;
-    // Attr: 0 Str, 1 Dex, 2 Sta, 3 Cha, 4 Man, 5 App, 6 Per, 7 Int, 8 Wit
-    // Abl:  0 Brw, 1 Ddg, 2 Intim, 3 Sub, 4 Fir, 5 Mel, 6 Sec, 7 Stl, 8 Cmp, 9 Fin, 10 Inv, 11 Aca
-    // Disc: 5 Fortitude (contributes to Soak per real vdata/system/feats.txt)
-    struct FeatRow { const char* name; int fallback; };
-    const FeatRow feats[14] = {
-        {"Unarmed",     A[0] + B[0]},
-        {"Melee",       A[0] + B[5]},
-        {"Ranged",      A[6] + B[4]},
-        {"Defense",     A[8] + B[1]},
-        {"Soak",        A[2] + snap_.armor_rating + snap_.disciplines[5]},
-        {"Lockpicking", A[1] + B[6]},
-        {"Sneaking",    A[1] + B[7]},
-        {"Hacking",     A[8] + B[8]},
-        {"Inspection",  A[6] + B[10]},
-        {"Research",    A[7] + B[11]},
-        {"Persuasion",  A[3] + B[11]},
-        {"Seduction",   A[5] + B[3]},
-        {"Intimidate",  A[7] + B[2]},
-        {"Haggle",      A[4] + B[9]},
-    };
+    static const char* const feat_names[kNumFeats] = {"Unarmed", "Melee", "Ranged", "Defense", "Soak", "Lockpicking", "Sneaking",
+                                                      "Hacking", "Inspection", "Research", "Persuasion", "Seduction", "Intimidate", "Haggle"};
     for (int i = 0; i < 14; ++i) {
         const int col = i / 7;
         const int row = i % 7;
@@ -2791,9 +2749,9 @@ void MenuSuite::draw_character_tab(UiCanvas& canvas, float alpha, float y_off) {
         const float fy = mf.y(feat_top_ref + 38.0f + static_cast<float>(row) * feat_row_step) + y_off;
         char id[32];
         std::snprintf(id, sizeof(id), "ms.ch.fn%d", i);
-        canvas.text(id, feats[i].name, name_x, fy, mul_alpha(kReadableMuted, alpha),
+        canvas.text(id, feat_names[i], name_x, fy, mul_alpha(kReadableMuted, alpha),
                     mf.font(20.0f), font_detail_.c_str(), 400, 0, 0, 1, Z + 5);
-        const int live_val = (snap_.feats[i] >= 0) ? static_cast<int>(snap_.feats[i]) : feats[i].fallback;
+        const int live_val = feat_value(snap_, i, catalog_.feat_rule(i));
         char vbuf[16];
         std::snprintf(vbuf, sizeof(vbuf), "%d", live_val);
         std::snprintf(id, sizeof(id), "ms.ch.fv%d", i);
@@ -3296,7 +3254,7 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
         const int staged = stat_staged_value(kind, idx);
         const int cur = base + staged;
         const int max_v = stat_max_value(kind, idx);
-        const int next_cost = (cur < max_v) ? stat_upgrade_cost(kind, cur) : 0;
+        const int next_cost = rules_.cost(kind, idx, cur);
         const bool can_add = (max_v > 0 && cur < max_v && next_cost > 0 && rem_xp >= next_cost);
         const bool can_sub = (staged > 0);
 
@@ -3440,8 +3398,9 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
         const int hbase = stat_base_value(3, 0);
         const int hstg  = stat_staged_value(3, 0);
         const int hcur  = hbase + hstg;
-        const int hcost = (hcur < 10) ? stat_upgrade_cost(3, hcur) : 0;
-        const bool hcan_add = (hcur < 10 && hcost > 0 && rem_xp >= hcost);
+        const int hmax = stat_max_value(3, 0);
+        const int hcost = rules_.cost(3, 0, hcur);
+        const bool hcan_add = (hcur < hmax && hcost > 0 && rem_xp >= hcost);
         const float hy = mf.y(hum_cy) + y_off;
 
         canvas.box("ms.up.h", mf.x(146.0f), hy - mf.dh(20.0f), mf.dw(1108.0f), mf.dh(42.0f),
@@ -3467,8 +3426,8 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
         draw_pips_staged(canvas, mf, "ms.up.hp2", mf.x(438.0f), hy - mf.dh(9.5f), 19.0f, b2, s2, 5, alpha, Z + 5);
 
         char hv[24];
-        if (hstg > 0) std::snprintf(hv, sizeof(hv), "%d \xE2\x86\x92 %d / 10", hbase, hcur);
-        else std::snprintf(hv, sizeof(hv), "%d / 10", hbase);
+        if (hstg > 0) std::snprintf(hv, sizeof(hv), "%d \xE2\x86\x92 %d / %d", hbase, hcur, hmax);
+        else std::snprintf(hv, sizeof(hv), "%d / %d", hbase, hmax);
         canvas.text("ms.up.hv", hv, mf.x(564.0f), hy, mul_alpha(hstg > 0 ? 0xF5D98EFFu : kReadableMuted, alpha),
                     mf.font(18.0f), font_text_.c_str(), 700, 0, 0, 1, Z + 5);
 
@@ -3479,7 +3438,7 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
                              mf.dh(3.0f), Z + 6);
             canvas.clickable("ms.up.mh", true);
         }
-        if (hcan_add || (hsel && hcur < 10)) {
+        if (hcan_add || (hsel && hcur < hmax)) {
             const bool phov = (hovered_id_ == "ms.up.ph");
             const float pa = hcan_add ? alpha : alpha * 0.35f;
             draw_step_button(canvas, mf, "ms.up.ph", true, mf.x(1140.0f), hy, 24.0f,
@@ -3489,7 +3448,7 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
             canvas.clickable("ms.up.ph", hcan_add);
         }
         char hcbuf[24];
-        if (hcur >= 10) std::snprintf(hcbuf, sizeof(hcbuf), "MAX");
+        if (hcur >= hmax) std::snprintf(hcbuf, sizeof(hcbuf), "MAX");
         else std::snprintf(hcbuf, sizeof(hcbuf), "%d XP", hcost);
         canvas.text("ms.up.hc", hcbuf, mf.x(1240.0f), hy,
                     mul_alpha(hcan_add ? theme::kGilt : mul_alpha(kReadableMuted, 0.65f), alpha),
@@ -3572,7 +3531,7 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
     const int istg  = stat_staged_value(upg_hover_kind_, upg_hover_idx_);
     const int icur  = ibase + istg;
     const int imax  = stat_max_value(upg_hover_kind_, upg_hover_idx_);
-    const int icost = (icur < imax) ? stat_upgrade_cost(upg_hover_kind_, icur) : 0;
+    const int icost = rules_.cost(upg_hover_kind_, upg_hover_idx_, icur);
 
     canvas.text("ms.up.it", insp_name, mf.x(1296.0f), mf.y(322.0f) + y_off,
                 mul_alpha(theme::kBone, alpha), mf.font(22.0f), font_display_.c_str(), 700, 0, 0, 1, Z + 5);
@@ -3600,31 +3559,20 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
     canvas.text("ms.up.fth", "FEATS PREVIEW", mf.x(1296.0f), mf.y(494.0f) + y_off,
                 mul_alpha(theme::kBone, alpha), mf.font(18.0f), font_display_.c_str(), 700, 0, 0, 1, Z + 5);
 
-    const auto& A0 = snap_.attributes;
-    const auto& B0 = snap_.abilities;
-    int A1[kNumAttributes], B1[kNumAbilities];
-    for (int i = 0; i < kNumAttributes; ++i) A1[i] = A0[i] + staged_attr_[i];
-    for (int i = 0; i < kNumAbilities; ++i)  B1[i] = B0[i] + staged_abl_[i];
-    const int fort0 = snap_.disciplines[5];
-    const int fort1 = fort0 + staged_disc_[5];
-
+    static const char* const feat_names[kNumFeats] = {"Unarmed", "Melee", "Ranged", "Defense", "Soak", "Lockpicking", "Sneaking",
+                                                      "Hacking", "Inspection", "Research", "Persuasion", "Seduction", "Intimidate", "Haggle"};
     struct FeatDiff { const char* name; int v0; int v1; };
-    const FeatDiff feats[14] = {
-        {"Unarmed",     A0[0] + B0[0],                      A1[0] + B1[0]},
-        {"Melee",       A0[0] + B0[5],                      A1[0] + B1[5]},
-        {"Ranged",      A0[6] + B0[4],                      A1[6] + B1[4]},
-        {"Defense",     A0[8] + B0[1],                      A1[8] + B1[1]},
-        {"Soak",        A0[2] + snap_.armor_rating + fort0, A1[2] + snap_.armor_rating + fort1},
-        {"Lockpicking", A0[1] + B0[6],                      A1[1] + B1[6]},
-        {"Sneaking",    A0[1] + B0[7],                      A1[1] + B1[7]},
-        {"Hacking",     A0[8] + B0[8],                      A1[8] + B1[8]},
-        {"Inspection",  A0[6] + B0[10],                     A1[6] + B1[10]},
-        {"Research",    A0[7] + B0[11],                     A1[7] + B1[11]},
-        {"Persuasion",  A0[3] + B0[11],                     A1[3] + B1[11]},
-        {"Seduction",   A0[5] + B0[3],                      A1[5] + B1[3]},
-        {"Intimidate",  A0[7] + B0[2],                      A1[7] + B1[2]},
-        {"Haggle",      A0[4] + B0[9],                      A1[4] + B1[9]},
-    };
+    FeatDiff feats[kNumFeats];
+    for (int i = 0; i < kNumFeats; ++i) {
+        // What the game counts now, and what the staged points add by its own rules (feats.txt).
+        const FeatRule& rule = catalog_.feat_rule(i);
+        int gain = 0;
+        for (int t : rule.attributes) gain += staged_attr_[t];
+        for (int t : rule.abilities) gain += staged_abl_[t];
+        for (int t : rule.disciplines) gain += staged_disc_[t];
+        const int now = feat_value(snap_, i, rule);
+        feats[i] = {feat_names[i], now, std::max(now, std::min(now + gain, rule.max))};
+    }
     for (int i = 0; i < 14; ++i) {
         const int col = i / 7;
         const int row = i % 7;

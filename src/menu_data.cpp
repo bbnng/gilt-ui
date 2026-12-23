@@ -171,9 +171,9 @@ const char* kPythonMenuHelper =
     "        bp = _giltui_g(p, 'bloodpool', 10)\n"
     "        mbp = 15\n"
     "        if bp > mbp: mbp = bp\n"
-    "        hum = _giltui_g(p, 'humanity', 7)\n"
+    "        hum = _giltui_gb(p, 'humanity', 7)\n"
     "        masq = _giltui_g(p, 'masquerade', 0)\n"
-    "        xp = _giltui_g(p, 'experience', 0)\n"
+    "        xp = _giltui_gb(p, 'experience', 0)\n"
     "        mon = _giltui_g(p, 'money', 0)\n"
     "        clan = _giltui_g(p, 'clan', 0)\n"
     "        arm = _giltui_g(p, 'armor_rating', -1)\n"
@@ -271,6 +271,66 @@ int stat_upgrade_cost(int kind, int current_rank) {
     return 0;
 }
 
+int TraitRules::slot(int kind, int index) {
+    if (kind == 0 && index >= 0 && index < kNumAttributes) return index;
+    if (kind == 1 && index >= 0 && index < kNumAbilities) return kNumAttributes + index;
+    if (kind == 2 && index >= 0 && index < kNumDisciplines) return kNumAttributes + kNumAbilities + index;
+    return kind == 3 ? kTraits - 1 : -1;
+}
+
+void TraitRules::refresh(const BLSE_HostAPI* host, const MenuSnapshot& snap) {
+    rules_ = {};
+    nosferatu_ = snap.clan_id == 5;
+    if (!host || !BLSE_HOST_HAS(host, player_trait) || !host->player_trait) return;
+    auto ask = [&](int kind, int index, const char* name, int points) {
+        Rule& r = rules_[static_cast<size_t>(slot(kind, index))];
+        BLSE_PlayerTrait t{};
+        t.struct_size = sizeof(t);
+        if (!host->player_trait(host->context, name, -1, &t)) return;
+        r.known = true;
+        r.max = std::clamp(t.buy_max, 0, kMaxRank);
+        // In the split's window the snapshot and the game's sheet can be a moment apart: from the lower one on.
+        int priced = t.base; // the rank t.cost is for
+        for (int rank = std::clamp(t.base, 0, std::max(0, points)); rank < r.max; ++rank) {
+            if (rank != priced) {
+                t.struct_size = sizeof(t);
+                if (!host->player_trait(host->context, name, rank, &t)) break;
+                priced = rank;
+            }
+            if (t.cost < 0) { r.max = rank; break; } // not for sale from here on
+            r.cost[static_cast<size_t>(rank)] = t.cost;
+        }
+    };
+    for (int i = 0; i < kNumAttributes; ++i) ask(0, i, kAttributeDefs[i].internal_name, snap.attributes[i]);
+    for (int i = 0; i < kNumAbilities; ++i) ask(1, i, kAbilityDefs[i].internal_name, snap.abilities[i]);
+    for (int i : character_disciplines(snap)) ask(2, i, kDisciplineDefs[i].internal_name, snap.disciplines[i]);
+    ask(3, 0, "humanity", snap.humanity);
+}
+
+int TraitRules::max_rank(int kind, int index) const {
+    const int s = slot(kind, index);
+    if (s < 0) return 0;
+    if (rules_[static_cast<size_t>(s)].known) return rules_[static_cast<size_t>(s)].max;
+    if (kind == 0 && index == 5 && nosferatu_) return 0; // a Nosferatu's Appearance stays at 0
+    return kind == 3 ? 10 : 5;
+}
+
+int TraitRules::cost(int kind, int index, int rank) const {
+    const int s = slot(kind, index);
+    if (s < 0) return 0;
+    const Rule& r = rules_[static_cast<size_t>(s)];
+    if (!r.known) return stat_upgrade_cost(kind, rank);
+    return rank >= 0 && rank < r.max ? r.cost[static_cast<size_t>(rank)] : 0;
+}
+
+int player_blood_max(const BLSE_HostAPI* host, int fallback) {
+    BLSE_PlayerTrait t{};
+    t.struct_size = sizeof(t);
+    if (!host || !BLSE_HOST_HAS(host, player_trait) || !host->player_trait ||
+        !host->player_trait(host->context, "bloodpool", -1, &t) || t.max <= 0) return fallback;
+    return t.max;
+}
+
 ItemCategory classify_item(const std::string& classname, const std::string& item_type) {
     const std::string cls = to_lower(classname);
     const std::string tp  = to_lower(item_type);
@@ -362,7 +422,26 @@ void MenuCatalog::ensure_loaded() {
     if (read_game_file("vdata/system/mapnames_localized.txt", text)) parse_map_names(text.c_str());
     if (read_game_file("vdata/system/stats.txt", text)) parse_stat_help(text.c_str());
     if (read_game_file("vdata/system/clandoc000.txt", text)) parse_clan_docs(text.c_str());
+    if (read_game_file("vdata/system/feats.txt", text)) parse_feats(text.c_str());
     if (read_game_file("vdata/giltui/quest_objectives.txt", text)) parse_quest_objectives(text.c_str());
+}
+
+// The price and weight the game has now: a mod can change them without touching the file (BLSE's item_set).
+void MenuCatalog::read_live_price(ItemCatalogMeta& meta) const {
+    if (!host_ || !BLSE_HOST_HAS(host_, item_info) || !host_->item_info) return;
+    BLSE_ItemInfo info{};
+    info.struct_size = sizeof(info);
+    if (!host_->item_info(host_->context, meta.classname.c_str(), &info)) return;
+    meta.worth = info.price;
+    meta.sell_price = info.sell_price;
+    meta.weight = info.weight;
+}
+
+void MenuCatalog::refresh_prices(const MenuSnapshot& snap) {
+    for (int i = 0; i < std::clamp(snap.item_count, 0, static_cast<int32_t>(kMaxMenuItems)); ++i) {
+        const auto it = items_.find(to_lower(snap.items[i].classname));
+        if (it != items_.end()) read_live_price(it->second);
+    }
 }
 
 void MenuCatalog::refresh_texts() {
@@ -610,9 +689,93 @@ void MenuCatalog::parse_stat_help(const char* text) {
     }
 }
 
+std::array<FeatRule, kNumFeats> default_feat_rules() {
+    std::array<FeatRule, kNumFeats> r;
+    // Attribute and ability of each: Unarmed, Melee, Ranged, Defense, (Soak), Lockpicking, Sneaking, Hacking,
+    // Inspection, Research, Persuasion, Seduction, Intimidate, Haggle.
+    static const int parts[kNumFeats][2] = {{0, 0}, {0, 5}, {6, 4}, {8, 1}, {2, -1}, {1, 6}, {1, 7}, {8, 8},
+                                            {6, 10}, {7, 11}, {3, 11}, {5, 3}, {7, 2}, {4, 9}};
+    for (size_t i = 0; i < r.size(); ++i) {
+        r[i].attributes = {parts[i][0]};
+        if (parts[i][1] >= 0) r[i].abilities = {parts[i][1]};
+        r[i].max = (i == 5 || i == 6 || i >= 9) ? 10 : 20;
+    }
+    r[4].armor = true;
+    r[4].disciplines = {5}; // Fortitude
+    return r;
+}
+
+const FeatRule& feat_rule_of(const MenuCatalog* catalog, int feat) {
+    static const std::array<FeatRule, kNumFeats> standard = default_feat_rules();
+    return catalog ? catalog->feat_rule(feat) : standard[static_cast<size_t>(feat)];
+}
+
+int feat_sum(const MenuSnapshot& snap, const FeatRule& rule) {
+    int sum = rule.armor ? snap.armor_rating : 0;
+    for (int i : rule.attributes) sum += snap.attributes[i];
+    for (int i : rule.abilities) sum += snap.abilities[i];
+    for (int i : rule.disciplines) sum += snap.disciplines[i];
+    return sum;
+}
+
+int feat_value(const MenuSnapshot& snap, int feat, const FeatRule& rule) {
+    return snap.feats[feat] >= 0 ? static_cast<int>(snap.feats[feat]) : feat_sum(snap, rule);
+}
+
+std::vector<int> character_disciplines(const MenuSnapshot& snap) {
+    static const int kClans[7][3] = {{2, 7, 8}, {0, 5, 9}, {1, 3, 6}, {0, 6, 7}, {1, 2, 8}, {1, 4, 10}, {4, 5, 8}}; // clan_id 2..8
+    unsigned owned = snap.disc_owned;
+    int count = 0;
+    for (unsigned bits = owned; bits; bits &= bits - 1) ++count;
+    if (count == 0 || count > 6) { // not known, or every one is there at 0: what the clans have in the game
+        owned = 0;
+        if (snap.clan_id >= 2 && snap.clan_id <= 8)
+            for (int d : kClans[snap.clan_id - 2]) owned |= 1u << d;
+    }
+    std::vector<int> out;
+    for (int i = 0; i < kNumDisciplines; ++i)
+        if (snap.disciplines[i] > 0 || (owned & (1u << i))) out.push_back(i);
+    return out;
+}
+
+void MenuCatalog::parse_feats(const char* text) {
+    if (!text) return;
+    static const char* const names[kNumFeats] = {
+        "close_combat_brawl", "close_combat_melee", "ranged_combat", "defensive_maneuvers", "soak_vs_bashing_kindred",
+        "intrusion", "sneaking", "hacking", "inspection", "research", "persuasion", "seduction", "intimidate", "haggle"};
+    FeatRule* rule = nullptr;
+    const char* p = text;
+    while (*p) {
+        const char* eol = p;
+        while (*eol && *eol != '\n') ++eol;
+        std::string line(p, eol), k, v;
+        p = *eol ? eol + 1 : eol;
+        if (parse_kv_line(line, k, v) < 2) continue;
+        const std::string key = to_lower(k), value = to_lower(v);
+        if (key == "internalname") {
+            rule = nullptr;
+            for (size_t i = 0; i < feat_rules_.size(); ++i) {
+                if (value != names[i]) continue;
+                rule = &feat_rules_[i];
+                *rule = FeatRule{};
+            }
+        } else if (!rule) {
+            continue;
+        } else if (key == "maxvalue") {
+            rule->max = std::max(0, std::atoi(v.c_str()));
+        } else if (key.size() > 4 && key.rfind("base", 0) == 0 && key.find_first_not_of("0123456789", 4) == std::string::npos) {
+            for (int i = 0; i < kNumAttributes; ++i) if (value == kAttributeDefs[i].internal_name) rule->attributes.push_back(i);
+            for (int i = 0; i < kNumAbilities; ++i) if (value == kAbilityDefs[i].internal_name) rule->abilities.push_back(i);
+            for (int i = 0; i < kNumDisciplines; ++i) if (value == kDisciplineDefs[i].internal_name) rule->disciplines.push_back(i);
+            if (value == "armor_rating") rule->armor = true;
+            if (value == "soak_pool") rule->disciplines.push_back(5); // what Fortitude adds to
+        }
+    }
+}
+
 void MenuCatalog::parse_clan_docs(const char* text) {
     if (!text) return;
-    std::string clan;
+    std::string clan, section_of; // section_of: whose lists follow
     const char* p = text;
     while (*p) {
         const char* eol = p;
@@ -624,12 +787,26 @@ void MenuCatalog::parse_clan_docs(const char* text) {
         const std::string kl = to_lower(k);
         if (kl == "name") {
             clan = to_lower(trim_copy(v)); // "Brujah " in the Unofficial Patch
+            section_of = clan_disciplines_.count(clan) ? std::string() : clan; // the first of a name is the player's
         } else if (kl == "description" && !clan.empty() && !v.empty()) {
             clan_text_.emplace(clan, v); // the player's clans come before the other characters'
             clan_text_.emplace(to_lower(lang::english_clan(clan)), v); // GiltUI asks by the English name
             clan.clear();
+        } else if (!section_of.empty()) {
+            for (int i = 0; i < kNumDisciplines; ++i) {
+                if (kl != kDisciplineDefs[i].internal_name || v.empty() || std::atoi(v.c_str()) < 0) continue;
+                for (const std::string& name : {section_of, to_lower(lang::english_clan(section_of))}) {
+                    auto& list = clan_disciplines_[name];
+                    if (std::find(list.begin(), list.end(), i) == list.end()) list.push_back(i);
+                }
+            }
         }
     }
+}
+
+std::vector<int> MenuCatalog::clan_disciplines(const std::string& clan_name) const {
+    const auto it = clan_disciplines_.find(to_lower(trim_copy(clan_name)));
+    return it != clan_disciplines_.end() ? it->second : std::vector<int>();
 }
 
 std::string MenuCatalog::clan_text(const std::string& clan_name) const {
@@ -801,6 +978,7 @@ const ItemCatalogMeta& MenuCatalog::item_meta(const char* classname) {
     if (read_game_file(vpath.c_str(), vtxt)) {
         parse_item_vdata(vtxt.c_str(), meta);
     }
+    read_live_price(meta);
 
     // 3. Apply GiltUI curated dark-noir description override when present
     meta.game_description = meta.description;
@@ -1152,7 +1330,7 @@ void MenuWorld::gather_snapshot(MenuSnapshot& out) {
                 out.health       = std::atoi(f[0].c_str());
                 out.max_health   = std::max(1, std::atoi(f[1].c_str()));
                 out.blood        = std::atoi(f[2].c_str());
-                out.max_blood    = std::max(1, std::atoi(f[3].c_str()));
+                out.max_blood    = std::max(1, player_blood_max(host_, std::atoi(f[3].c_str())));
                 out.humanity     = std::atoi(f[4].c_str());
                 out.masquerade   = std::atoi(f[5].c_str());
                 out.xp           = std::atoi(f[6].c_str());
@@ -1169,7 +1347,7 @@ void MenuWorld::gather_snapshot(MenuSnapshot& out) {
                     const char* p = csv.c_str();
                     while (*p && idx < max_n) {
                         int val = std::atoi(p);
-                        dst[idx++] = static_cast<uint8_t>(std::clamp(val, 0, 10));
+                        dst[idx++] = static_cast<uint8_t>(std::clamp(val, 0, TraitRules::kMaxRank));
                         const char* c = std::strchr(p, ',');
                         if (!c) break;
                         p = c + 1;
@@ -1178,12 +1356,20 @@ void MenuWorld::gather_snapshot(MenuSnapshot& out) {
                 parse_u8_csv(f[11], out.attributes, kNumAttributes);
                 parse_u8_csv(f[12], out.abilities, kNumAbilities);
                 parse_u8_csv(f[13], out.disciplines, kNumDisciplines);
+                out.disc_owned = 0;
+                const char* dp = f[13].c_str(); // -1: the character does not have it
+                for (int i = 0; i < kNumDisciplines && *dp; ++i) {
+                    if (std::atoi(dp) >= 0) out.disc_owned = static_cast<uint16_t>(out.disc_owned | (1u << i));
+                    const char* c = std::strchr(dp, ',');
+                    if (!c) break;
+                    dp = c + 1;
+                }
                 if (f.size() >= 16 && !f[15].empty()) {
                     int fidx = 0;
                     const char* fp = f[15].c_str();
                     while (*fp && fidx < 14) {
                         int val = std::atoi(fp);
-                        out.feats[fidx++] = static_cast<int8_t>(std::clamp(val, -1, 30));
+                        out.feats[fidx++] = static_cast<int8_t>(std::clamp(val, -1, 99));
                         const char* c = std::strchr(fp, ',');
                         if (!c) break;
                         fp = c + 1;
@@ -1308,7 +1494,7 @@ void MenuWorld::handle_request(const MenuRequestMsg& req, MenuSnapshot& snap) {
                 const unsigned char c = static_cast<unsigned char>(*p);
                 if (std::isalnum(c) || c == '_') safe.push_back(static_cast<char>(std::tolower(c)));
             }
-            const int times = std::clamp(req.count, 1, 10);
+            const int times = std::clamp(req.count, 1, TraitRules::kMaxRank);
             if (!safe.empty() && BLSE_HOST_HAS(host_, console_command) && host_->console_command) {
                 char cmd[96];
                 std::snprintf(cmd, sizeof(cmd), "vstats buy %s 1", safe.c_str());

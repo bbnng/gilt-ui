@@ -33,13 +33,9 @@ constexpr int kSoak = 4, kResearch = 9, kPersuasion = 10;
 
 static_assert(kNumAttributes == 9 && kNumAbilities == 12 && kNumDisciplines == 11, "rose_art.h was made for these");
 
-// The game's feats (the order of MenuSnapshot::feats) and what they are made of. Soak: Stamina and armor.
-struct Feat { const char* name; int attribute; int ability; };
-constexpr Feat kFeats[14] = {
-    {"Unarmed", 0, 0},     {"Melee", 0, 5},      {"Ranged", 6, 4},      {"Defense", 8, 1},     {"Soak", kStamina, -1},
-    {"Lockpicking", 1, 6}, {"Sneaking", 1, 7},   {"Hacking", 8, 8},     {"Inspection", 6, 10}, {"Research", 7, 11},
-    {"Persuasion", 3, 11}, {"Seduction", 5, 3},  {"Intimidate", 7, 2},  {"Haggle", 4, 9},
-};
+// The game's feats, in the order of MenuSnapshot::feats. What they are made of: feat_rule_of (feats.txt).
+constexpr const char* kFeatNames[kNumFeats] = {"Unarmed", "Melee", "Ranged", "Defense", "Soak", "Lockpicking", "Sneaking", "Hacking",
+                                               "Inspection", "Research", "Persuasion", "Seduction", "Intimidate", "Haggle"};
 
 // Colours (RRGGBBAA)
 constexpr uint32_t kBoneText = 0xECE0C8FFu, kGiltText = 0xD6AE64FFu, kMutedText = 0xA89A84FFu, kDimText = 0x7A6C58FFu;
@@ -70,29 +66,20 @@ int stat_points(const MenuSnapshot& s, int stat) {
     return stat < kAttrCount ? s.attributes[stat] : s.abilities[stat - kAttrCount];
 }
 
-int humanity(const MenuSnapshot& s) { return std::clamp<int>(s.humanity, 0, 10); }
+int humanity(const MenuSnapshot& s) { return std::clamp<int>(s.humanity, 0, TraitRules::kMaxRank); }
 int violations(const MenuSnapshot& s) { return std::clamp<int>(s.masquerade, 0, 5); }
 
-int feat_sum(const MenuSnapshot& s, int feat) {
-    const Feat& f = kFeats[feat];
-    if (feat == kSoak) return s.attributes[kStamina] + s.armor_rating + s.disciplines[5]; // Fortitude helps too
-    return s.attributes[f.attribute] + s.abilities[f.ability];
-}
-
 // "Strength 5  +  Brawl 5", and what else the game counts in (clan, clothes, effects)
-std::string feat_formula(const MenuSnapshot& s, int feat) {
-    const Feat& f = kFeats[feat];
-    auto part = [](const char* name, int value) { return lang::tr(std::string(name)) + " " + std::to_string(value); };
+std::string feat_formula(const MenuSnapshot& s, int feat, const FeatRule& rule) {
+    std::vector<std::string> parts;
+    auto part = [&](const char* name, int value) { parts.push_back(lang::tr(std::string(name)) + " " + std::to_string(value)); };
+    for (int i : rule.attributes) part(kAttributeDefs[i].display_name, s.attributes[i]);
+    for (int i : rule.abilities) part(kAbilityDefs[i].display_name, s.abilities[i]);
+    if (rule.armor) part("Armor", s.armor_rating);
+    for (int i : rule.disciplines) if (s.disciplines[i] > 0) part(kDisciplineDefs[i].display_name, s.disciplines[i]);
     std::string out;
-    if (feat == kSoak) {
-        const bool tough = s.disciplines[5] > 0;
-        out = part("Stamina", s.attributes[kStamina]) + (tough ? " + " : "  +  ") + part("Armor", s.armor_rating);
-        if (tough) out += " + " + part("Fortitude", s.disciplines[5]);
-    } else {
-        out = part(kAttributeDefs[f.attribute].display_name, s.attributes[f.attribute]) + "  +  " +
-              part(kAbilityDefs[f.ability].display_name, s.abilities[f.ability]);
-    }
-    const int more = RoseSheet::feat_value(s, feat) - feat_sum(s, feat);
+    for (const std::string& p : parts) out += (out.empty() ? "" : parts.size() > 2 ? " + " : "  +  ") + p;
+    const int more = feat_value(s, feat, rule) - feat_sum(s, rule);
     if (more != 0) out += (more > 0 ? "  +  " : "  \xE2\x88\x92  ") + lang::tr(std::to_string(std::abs(more)) + (more > 0 ? " bonus" : " penalty"));
     return out;
 }
@@ -225,13 +212,7 @@ struct Pen {
 } // namespace
 
 std::vector<int> RoseSheet::shown_disciplines(const MenuSnapshot& snap) {
-    bool show[kNumDisciplines] = {};
-    static const int kClans[7][3] = {{2, 7, 8}, {0, 5, 9}, {1, 3, 6}, {0, 6, 7}, {1, 2, 8}, {1, 4, 10}, {4, 5, 8}}; // clan_id 2..8
-    if (snap.clan_id >= 2 && snap.clan_id <= 8)
-        for (int d : kClans[snap.clan_id - 2]) show[d] = true;
-    std::vector<int> out;
-    for (int i = 0; i < kNumDisciplines; ++i)
-        if (snap.disciplines[i] > 0 || show[i]) out.push_back(i);
+    std::vector<int> out = character_disciplines(snap);
     while (out.size() > 5) { // the ones without a point go first
         size_t k = out.size() - 1;
         for (size_t i = 0; i < out.size(); ++i)
@@ -239,10 +220,6 @@ std::vector<int> RoseSheet::shown_disciplines(const MenuSnapshot& snap) {
         out.erase(out.begin() + static_cast<std::ptrdiff_t>(k));
     }
     return out;
-}
-
-int RoseSheet::feat_value(const MenuSnapshot& snap, int feat) {
-    return snap.feats[feat] >= 0 ? static_cast<int>(snap.feats[feat]) : feat_sum(snap, feat);
 }
 
 void RoseSheet::open() {
@@ -290,6 +267,7 @@ bool RoseSheet::point_at(const MenuSnapshot& snap, float x, float y) {
 
 bool RoseSheet::move(const MenuSnapshot& snap, char key) {
     const Selection was = sel_;
+    auto rule = [&](int f) -> const FeatRule& { return feat_rule_of(catalog_, f); };
     const std::vector<int> discs = shown_disciplines(snap);
     auto place_in = [](const int* ring, int n, int what) { return static_cast<int>(std::find(ring, ring + n, what) - ring); };
     const int disc_at = static_cast<int>(std::find(discs.begin(), discs.end(), sel_.index) - discs.begin());
@@ -315,7 +293,7 @@ bool RoseSheet::move(const MenuSnapshot& snap, char key) {
                 if (sel_.index == kStamina) { sel_.index = 0; break; }
                 for (int b : kAbilRing) { // the first ability that works with it
                     bool with = false;
-                    for (const Feat& f : kFeats) with = with || (f.ability == b && f.attribute == sel_.index);
+                    for (int f = 0; f < kNumFeats; ++f) with = with || (rule(f).has_ability(b) && rule(f).has_attribute(sel_.index));
                     if (with) { sel_ = {Kind::Ability, b}; break; }
                 }
                 break;
@@ -326,8 +304,8 @@ bool RoseSheet::move(const MenuSnapshot& snap, char key) {
     } else if (key == 's') {
         switch (sel_.kind) {
             case Kind::Ability:
-                for (const Feat& f : kFeats)
-                    if (f.ability == sel_.index) { sel_ = {Kind::Attribute, f.attribute}; break; }
+                for (int f = 0; f < kNumFeats; ++f)
+                    if (rule(f).has_ability(sel_.index) && !rule(f).attributes.empty()) { sel_ = {Kind::Attribute, rule(f).attributes.front()}; break; }
                 break;
             case Kind::Attribute:
                 sel_ = sel_.index == kStamina ? Selection{} : Selection{Kind::Attribute, kStamina};
@@ -343,6 +321,12 @@ bool RoseSheet::move(const MenuSnapshot& snap, char key) {
 void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) {
     if (!page.snap) return;
     const MenuSnapshot& S = *page.snap;
+    catalog_ = page.catalog;
+    auto feat_rule = [&](int f) -> const FeatRule& { return feat_rule_of(page.catalog, f); };
+    auto feat_now = [&](int f) { return feat_value(S, f, feat_rule(f)); };
+    auto feat_uses = [&](int f) { // the selected attribute or ability
+        return (sel_.kind == Kind::Attribute && feat_rule(f).has_attribute(sel_.index)) || (sel_.kind == Kind::Ability && feat_rule(f).has_ability(sel_.index));
+    };
     const MenuFrame mf(frame(canvas.viewport()));
     const Pen pen{canvas, mf, page.font_display, page.font_text, alpha, theme::kZMenuBase + 30};
     const Pen caps{canvas, mf, page.font_caps, page.font_text, alpha, pen.z};
@@ -396,10 +380,10 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
     const bool focus_stat = sel_.kind == Kind::Attribute || sel_.kind == Kind::Ability;
     if (focus_stat) {
         related[sel_.kind == Kind::Attribute ? sel_.index : kAttrCount + sel_.index] = true;
-        for (const Feat& f : kFeats) {
-            if (f.ability < 0) continue;
-            if (sel_.kind == Kind::Attribute && f.attribute == sel_.index) related[kAttrCount + f.ability] = true;
-            if (sel_.kind == Kind::Ability && f.ability == sel_.index) related[f.attribute] = true;
+        for (int f = 0; f < kNumFeats; ++f) {
+            if (!feat_uses(f)) continue;
+            for (int i : feat_rule(f).attributes) related[i] = true;
+            for (int i : feat_rule(f).abilities) related[kAttrCount + i] = true;
         }
     }
     for (int i = 0; i < kStatCount; ++i) {
@@ -500,11 +484,11 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
                  mul_alpha(on ? kLitText : (focus_stat ? 0xCEB68A78u : 0xE4CE9EECu), rose_level_), 8);
     }
     const bool sta_sel = sel_.kind == Kind::Attribute && sel_.index == kStamina;
-    std::snprintf(buf, sizeof(buf), "%s %d", kFeats[kSoak].name, std::max(0, feat_value(S, kSoak)));
+    std::snprintf(buf, sizeof(buf), "%s %d", kFeatNames[kSoak], std::max(0, feat_now(kSoak)));
     pen.ring("ms.rs.soak", buf, 180.0f, kStaminaNames, 14.0f, 0.14f, 110.0f, stone(sta_sel), 8);
     for (int f = 0; f < 14; ++f) {
         if (f == kSoak) continue;
-        const bool on = (sel_.kind == Kind::Ability && kFeats[f].ability == sel_.index) || (sel_.kind == Kind::Attribute && kFeats[f].attribute == sel_.index);
+        const bool on = feat_uses(f);
         const float x = kCx + 416.0f * std::sin(kFeatAngle[f] * kDeg), y = kCy - 416.0f * std::cos(kFeatAngle[f] * kDeg);
         std::snprintf(id, sizeof(id), "ms.rs.fd%d", f);
         pen.sign_centred(id, kFeatDisc, x, y, kPaneScale, 0xFFFFFFFFu, 1.0f, 8);
@@ -512,13 +496,13 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
         if (on) pen.sign_centred(id, kOutlineFeat, x, y, kPaneScale, 0xFFFFFFFFu, lights(2), 9);
         else pen.sign_centred(id, kFeatRim, x, y, kPaneScale, focus_stat ? 0x6D572FFFu : 0xA88449FFu, rose_level_, 9);
         std::snprintf(id, sizeof(id), "ms.rs.fv%d", f);
-        std::snprintf(buf, sizeof(buf), "%d", std::max(0, feat_value(S, f)));
+        std::snprintf(buf, sizeof(buf), "%d", std::max(0, feat_now(f)));
         pen.text(id, buf, x, y + 6.6f, 23.0f, mul_alpha(on ? kLitText : (focus_stat ? 0x93815FFFu : 0xECDCB8FFu), rose_level_), false, 10, 1, true);
         std::snprintf(id, sizeof(id), "ms.rs.fn%d", f);
         const bool shares = f == kResearch || f == kPersuasion; // two on one petal
         // The two that share a sector keep clear of the bead between them.
         const float aside = f == kPersuasion ? 0.6f : 0.0f;
-        pen.ring(id, kFeats[f].name, kFeatAngle[f] + aside, 457.0f, shares ? 14.0f : 15.5f, shares ? 0.08f : 0.19f, shares ? 12.2f : 27.0f, stone(on), 8);
+        pen.ring(id, kFeatNames[f], kFeatAngle[f] + aside, 457.0f, shares ? 14.0f : 15.5f, shares ? 0.08f : 0.19f, shares ? 12.2f : 27.0f, stone(on), 8);
     }
 
     // ---- the clan at its heart
@@ -633,9 +617,11 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
         canvas.box("ms.rs.sb2", mf.x(lx - 16.0f), mf.y(top + half), bar_w, mf.dh(half), gilt, 0, pen.z + 11, 0.0f, 0xF2D89800u, BLSE_GRADIENT_VERTICAL);
     }
     caps.text("ms.rs.hum", "HUMANITY", lx, 809.0f, 14.0f, sel_.kind == Kind::Humanity ? kLitText : kEyebrow, true, 11);
-    pen.text("ms.rs.hu2", "/ 10", lr, 811.0f, 19.0f, 0x94866EFFu, false, 11, 2);
+    char hum_of[16];
+    std::snprintf(hum_of, sizeof(hum_of), "/ %d", page.rules ? std::max(hum, page.rules->max_rank(3, 0)) : 10);
+    pen.text("ms.rs.hu2", hum_of, lr, 811.0f, 19.0f, 0x94866EFFu, false, 11, 2);
     std::snprintf(buf, sizeof(buf), "%d", hum);
-    pen.text("ms.rs.hu1", buf, lr - pen.width("/ 10", 19.0f, false) - 6.0f, 811.0f, 30.0f, hum > 3 ? kBoneText : 0xE0605AFFu, false, 11, 2, true);
+    pen.text("ms.rs.hu1", buf, lr - pen.width(hum_of, 19.0f, false) - 6.0f, 811.0f, 30.0f, hum > 3 ? kBoneText : 0xE0605AFFu, false, 11, 2, true);
     for (int i = 0; i < 10; ++i) {
         std::snprintf(id, sizeof(id), "ms.rs.hp%d", i);
         pen.sign_centred(id, i < hum ? kGems[hum > 3 ? 4 : 0] : kGemOff, lx + 8.0f + static_cast<float>(i) * (kColumn - 16.0f) / 9.0f, 836.0f, 0.36f, 0xFFFFFFFFu, 1.0f, 11);
@@ -697,7 +683,7 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
                 value = S.attributes[sel_.index];
                 gem = kSectors[sel_.index].hue;
                 for (int f = 0; f < 14 && nf < 4; ++f)
-                    if (kFeats[f].attribute == sel_.index) feats[nf++] = f;
+                    if (feat_uses(f)) feats[nf++] = f;
                 break;
             }
             case Kind::Ability:
@@ -707,7 +693,7 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
                 value = S.abilities[sel_.index];
                 gem = kSectors[kAttrCount + sel_.index].hue;
                 for (int f = 0; f < 14 && nf < 4; ++f)
-                    if (kFeats[f].ability == sel_.index) feats[nf++] = f;
+                    if (feat_uses(f)) feats[nf++] = f;
                 break;
         }
         side.text("ms.rs.dk", kind.c_str(), x, 138.0f, 21.0f, kEyebrow, false, 11, 0, false, true);
@@ -715,13 +701,20 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
         rule("ms.rs.r4", x, 199.0f, kRule);
         float y = 216.0f; // the top of the text
         if (value >= 0) {
-            for (int i = 0; i < 5; ++i) {
+            // As many gems as the character can have points: five, more or fewer with mods.
+            const int kind_no = sel_.kind == Kind::Ability ? 1 : sel_.kind == Kind::Discipline ? 2 : 0;
+            const int limit = page.rules ? page.rules->max_rank(kind_no, sel_.index) : 5;
+            const int most = limit > 0 ? std::min(limit, TraitRules::kMaxRank) : 5; // 0: a Nosferatu's Appearance
+            const float step = std::min(31.0f, 235.0f / static_cast<float>(most));
+            for (int i = 0; i < most; ++i) {
                 std::snprintf(id, sizeof(id), "ms.rs.dg%d", i);
-                side.sign_centred(id, i < value ? kGems[gem] : kGemOff, x + 11.0f + 31.0f * static_cast<float>(i), 226.0f, 0.5f, 0xFFFFFFFFu, 1.0f, 11);
+                side.sign_centred(id, i < value ? kGems[gem] : kGemOff, x + 11.0f + step * static_cast<float>(i), 226.0f, 0.5f * step / 31.0f, 0xFFFFFFFFu, 1.0f, 11);
             }
-            side.text("ms.rs.dg5", "/ 5", x + w, 233.0f, 19.0f, 0x94866EFFu, false, 11, 2);
-            std::snprintf(buf, sizeof(buf), "%d", value); // more than five: blood buff, mods
-            side.text("ms.rs.dgn", buf, x + w - side.width("/ 5", 19.0f, false) - 6.0f, 233.0f, 30.0f, kBoneText, false, 11, 2, true);
+            char of[16];
+            std::snprintf(of, sizeof(of), "/ %d", most);
+            side.text("ms.rs.dgo", of, x + w, 233.0f, 19.0f, 0x94866EFFu, false, 11, 2);
+            std::snprintf(buf, sizeof(buf), "%d", value); // more than there are gems: Blood Buff
+            side.text("ms.rs.dgn", buf, x + w - side.width(of, 19.0f, false) - 6.0f, 233.0f, 30.0f, kBoneText, false, 11, 2, true);
             y = 254.0f;
         }
         if (!body.empty()) {
@@ -750,12 +743,12 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
             for (int i = 0; i < nf; ++i, y += 74.0f) {
                 const int f = feats[i];
                 std::snprintf(id, sizeof(id), "ms.rs.xn%d", i);
-                side.text(id, kFeats[f].name, x, y, 24.0f, kBoneText, true, 11);
-                const std::string how = feat_formula(S, f);
+                side.text(id, kFeatNames[f], x, y, 24.0f, kBoneText, true, 11);
+                const std::string how = feat_formula(S, f, feat_rule(f));
                 std::snprintf(id, sizeof(id), "ms.rs.xf%d", i);
                 side.text(id, how.c_str(), x, y + 27.0f, side.fit(how.c_str(), 21.0f, w - 62.0f, false, false, true), kMutedText, false, 11, 0, false, true);
                 std::snprintf(id, sizeof(id), "ms.rs.xv%d", i);
-                std::snprintf(buf, sizeof(buf), "%d", feat_value(S, f));
+                std::snprintf(buf, sizeof(buf), "%d", feat_now(f));
                 side.text(id, buf, x + w, y + 14.0f, 44.0f, kGiltText, false, 11, 2, true);
             }
         }
@@ -819,7 +812,7 @@ void RoseSheet::draw(UiCanvas& canvas, const Page& page, float alpha, float dt) 
             if (kSectors[kAttrCount + i].hue == hue) entry(kAbilityDefs[i].display_name, S.abilities[i], hue);
     }
     column("FEATS");
-    for (int i = 0; i < 14; ++i) entry(kFeats[i].name, feat_value(S, i), -1);
+    for (int i = 0; i < 14; ++i) entry(kFeatNames[i], feat_now(i), -1);
     column("VAMPIRE");
     for (int d : discs) entry(kDisciplineDefs[d].display_name, S.disciplines[d], 3);
     if (!discs.empty()) {

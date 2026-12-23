@@ -1,6 +1,6 @@
 {
   "name": "GiltUI",
-  "version": "1.2",
+  "version": "1.3",
   "author": "bbnng",
   "description": "Gothic anti-aliased UI overhaul for Vampire: The Masquerade - Bloodlines.",
   "ini": "giltui.ini",
@@ -126,6 +126,18 @@
           "type": "toggle", "section": "HUD", "key": "dynamic_hide_crosshair",
           "label": "Hide Crosshair", "default": "1",
           "description": "Hides the center crosshair while your weapon is sheathed and you are out of combat."
+        },
+
+        { "type": "header", "label": "Crosshair", "column": 1 },
+        {
+          "type": "toggle", "section": "HUD", "key": "crosshair",
+          "label": "Show Crosshair", "default": "1",
+          "description": "Shows the small dot in the middle of the screen. When off, only the sneak eye still appears while you sneak."
+        },
+        {
+          "type": "toggle", "section": "HUD", "key": "crosshair_third_person",
+          "label": "Show in Third Person", "default": "0",
+          "description": "Also shows the crosshair while you see your character from outside. The game itself has none there, because the middle of the screen is not where your character aims."
         },
 
         { "type": "header", "label": "Crosshair Visibility", "column": 1 },

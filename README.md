@@ -27,7 +27,8 @@ Almost every part can be switched off on its own in the MCM. Two parts are off u
 ## Requirements
 
 - *Vampire: The Masquerade – Bloodlines* with the **Unofficial Patch**.
-- [BLSE](https://github.com/bbnng/bloodlines-script-extender) **0.8** or newer, **0.8.2** recommended: with an older one, the
+- [BLSE](https://github.com/bbnng/bloodlines-script-extender) **0.8** or newer, **0.8.3** recommended: with an older one,
+  costs, limits and the blood pool of other mods are not shown and the crosshair stays on in third person. Before 0.8.2, the
   main menu's buttons do nothing as soon as another mod gives them sounds. Head bob and the stained-glass character sheet
   need **0.8.1**.
 

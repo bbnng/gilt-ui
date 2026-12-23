@@ -189,6 +189,11 @@ public:
     }
     // Each frame before update_and_draw: whether player is aiming down iron sights / zoomed scope.
     void set_aiming_sights(bool aiming) { aiming_in_ = aiming; }
+    // Each frame before update_and_draw: whether the player is seen from outside, and whether the game itself has a
+    // crosshair for the middle of the screen then (camera mods with an aimed shot do; the game marks the target instead).
+    void set_view(bool third_person, bool game_crosshair) { third_person_in_ = third_person; game_crosshair_in_ = game_crosshair; }
+    // The dot itself: on at all, and also in third person. The sneak eye is not touched by either.
+    void set_crosshair_config(bool on, bool in_third_person) { xh_on_ = on; xh_third_person_ = in_third_person; }
     // Each frame before update_and_draw: whether a readable note/sign (non-popup CSignUI) is open.
     void set_note_open(bool open) { note_open_in_ = open; }
     // Each frame before update_and_draw: live feeding progress (replaces vanilla CFeedBar).
@@ -345,6 +350,10 @@ private:
     bool aiming_in_ = false;
     bool note_open_in_ = false;
     float crosshair_alpha_ = 1.0f;
+    bool third_person_in_ = false;
+    bool game_crosshair_in_ = false;
+    bool xh_on_ = true;
+    bool xh_third_person_ = false;
     float interact_ring_alpha_ = 0.0f;
 
     // Gothic-Noir feeding bar (top-center, replaces vanilla CFeedBar)

@@ -185,6 +185,7 @@ private:
     VanillaCharOpener open_vanilla_char_;
     MenuCatalog catalog_;
     MenuSnapshot snap_;
+    TraitRules rules_;     // limits and prices, asked with every snapshot
     std::unordered_map<std::string, std::vector<int>> quest_history_;
     std::vector<std::string> read_letters_;
 

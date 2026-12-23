@@ -2131,7 +2131,7 @@ void test_creation_and_dump_previews() {
     CHECK(cc.on_key("tab").kind == giltui::CreationAction::Kind::Info);
     const giltui::CreationAction kd = cc.on_key("d");
     CHECK(kd.kind == giltui::CreationAction::Kind::Dot || kd.kind == giltui::CreationAction::Kind::Denied);
-    CHECK(giltui::creation_feat_value(giltui::kCreationFeats[0], v.values) == v.values["strength"] + v.values["brawl"]);
+    CHECK(giltui::creation_feat_value(giltui::feat_rule_of(nullptr, 0), v.values) == v.values["strength"] + v.values["brawl"]);
     CHECK(cc.on_hud_click("cc.tp.strength").kind == giltui::CreationAction::Kind::Denied);
     frames(v, 6);
     dump_elements_json(mock, "build/preview_creation_traits_deny.json");
@@ -5495,6 +5495,223 @@ void test_mcm_mod_folders() {
     CHECK(c[4].value == "SHIFT" && c[5].button_label == "RELOAD" && c[5].command == "night_runner_reload" && !c[1].live);
 }
 
+// What other mods change: limits and prices of traits, item prices, feats, the blood pool (issue 4) and a camera mod
+// (issue 3).
+int g_trait_max = 9;       // as with the Generation mod on a strong generation
+bool g_traits_known = true;
+int BLSE_CALL mock_player_trait(void*, const char* trait, int rank, BLSE_PlayerTrait* out) {
+    if (!g_traits_known) return 0;
+    const std::string name = trait;
+    out->base = out->value = name == "strength" ? 5 : name == "brawl" ? 4 : name == "bloodpool" ? 7 : name == "auspex" ? -1 : 1;
+    out->max = name == "bloodpool" ? 50 : g_trait_max;
+    out->buy_max = name == "appearance" ? 0 : name == "auspex" ? 3 : g_trait_max;
+    const int from = rank < 0 ? out->base : rank;
+    if (name == "wits" && from == 3) { out->cost = -1; return 1; } // not for sale from there on
+    out->cost = from >= out->buy_max ? -1 : from <= 0 ? 7 : from * 8;
+    return 1;
+}
+int g_item_price = 120;
+int BLSE_CALL mock_item_info(void*, const char* classname, BLSE_ItemInfo* out) {
+    if (std::strcmp(classname, "item_w_colt_anaconda") != 0) return 0;
+    out->price = g_item_price;
+    out->sell_price = g_item_price / 2;
+    out->weight = 3;
+    return 1;
+}
+
+void test_values_of_other_mods() {
+    MockHostState mock;
+    BLSE_HostAPI host = make_mock_host(mock);
+    host.player_trait = mock_player_trait;
+    host.item_info = mock_item_info;
+
+    auto snap_p = std::make_unique<giltui::MenuSnapshot>();
+    auto& snap = *snap_p;
+    snap.clan_id = 2;
+    snap.xp = 200;
+    snap.humanity = 7;
+    snap.attributes[0] = 5;
+    snap.abilities[0] = 4;
+
+    // The game's answers, and its own table where it does not answer
+    snap.disc_owned = (1u << 1) | (1u << 2); // Auspex without a point yet, Celerity
+    giltui::TraitRules rules;
+    rules.refresh(&host, snap);
+    CHECK(rules.max_rank(0, 0) == 9 && rules.cost(0, 0, 5) == 40 && rules.cost(0, 0, 8) == 64 && rules.cost(0, 0, 9) == 0);
+    CHECK(rules.max_rank(0, 5) == 0 && rules.cost(0, 5, 1) == 0);
+    int auspex = -1;
+    for (int i = 0; i < giltui::kNumDisciplines; ++i)
+        if (std::strcmp(giltui::kDisciplineDefs[i].internal_name, "auspex") == 0) auspex = i;
+    CHECK(auspex >= 0 && rules.cost(2, auspex, 0) == 7 && rules.cost(2, auspex, 2) == 16 && rules.cost(2, auspex, 3) == 0);
+    CHECK(rules.max_rank(0, 8) == 3 && rules.cost(0, 8, 2) == 16 && rules.cost(0, 8, 3) == 0);
+    CHECK(rules.cost(0, 0, 4) == 0); // below both the game's and the snapshot's points
+    snap.attributes[0] = 4;          // the snapshot is a moment behind the game's sheet
+    rules.refresh(&host, snap);
+    CHECK(rules.cost(0, 0, 4) == 32 && rules.cost(0, 0, 5) == 40);
+    snap.attributes[0] = 5;
+    CHECK(rules.cost(0, 0, -1) == 0 && rules.cost(0, 99, 1) == 0 && rules.max_rank(5, 0) == 0);
+    CHECK(giltui::player_blood_max(&host, 15) == 50);
+    g_traits_known = false;
+    rules.refresh(&host, snap);
+    CHECK(rules.max_rank(0, 0) == 5 && rules.cost(0, 0, 4) == 16 && rules.cost(0, 0, 5) == 0 && rules.max_rank(3, 0) == 10);
+    CHECK(giltui::player_blood_max(&host, 15) == 15);
+    g_traits_known = true;
+    BLSE_HostAPI old_host = host; // a BLSE from before player_trait
+    old_host.struct_size = static_cast<uint32_t>(offsetof(BLSE_HostAPI, player_trait));
+    rules.refresh(&old_host, snap);
+    CHECK(rules.max_rank(1, 0) == 5 && giltui::player_blood_max(&old_host, 12) == 12);
+
+    // The upgrade page stages above five, pays the game's prices and shows the extra points
+    giltui::UiCanvas canvas;
+    canvas.attach(&host);
+    auto menu_p = std::make_unique<giltui::MenuSuite>();
+    auto& menu = *menu_p;
+    menu.init(&host, [](const giltui::MenuRequestMsg&) {}, nullptr);
+    menu.apply_snapshot(snap);
+    menu.set_open_for_preview(giltui::MenuTab::Upgrades);
+    CHECK(menu.stage_upgrade(0, 0, +1) && menu.staged_xp_spent() == 40);
+    CHECK(menu.stage_upgrade(1, 0, +1) && menu.stage_upgrade(1, 0, +1) && menu.staged_xp_spent() == 40 + 32 + 40);
+    CHECK(!menu.stage_upgrade(0, 5, +1));
+    giltui::UiViewport vp;
+    vp.update(1920, 1080);
+    canvas.begin_frame(vp);
+    menu.update_and_draw(canvas, 0.016f);
+    canvas.end_frame();
+    check_all_elements_in_bounds(mock, "upgrades above five");
+    int gold = 0, gold_pending = 0;
+    for (const auto& kv : mock.elements) {
+        const std::string& id = kv.first;
+        if (id.size() > 3 && id.compare(id.size() - 3, 3, ".po") == 0) ++gold;
+        if (id.size() > 3 && id.compare(id.size() - 3, 3, ".pq") == 0) ++gold_pending;
+    }
+    CHECK(gold == 0 && gold_pending == 2); // Strength 5 -> 6, Brawl 4 -> 6
+    CHECK(canvas.active_element_count() < 400);
+
+    // A price changed while the game runs
+    giltui::MenuCatalog cat;
+    cat.init(&host);
+    CHECK(cat.item_meta("item_w_colt_anaconda").worth == 120);
+    g_item_price = 300;
+    auto carried_p = std::make_unique<giltui::MenuSnapshot>();
+    cat.refresh_prices(*carried_p); // not carried: not looked up again
+    CHECK(cat.item_meta("item_w_colt_anaconda").worth == 120);
+    carried_p->item_count = 1;
+    std::strncpy(carried_p->items[0].classname, "item_w_colt_anaconda", sizeof(carried_p->items[0].classname) - 1);
+    cat.refresh_prices(*carried_p);
+    CHECK(cat.item_meta("item_w_colt_anaconda").worth == 300 && cat.item_meta("item_w_colt_anaconda").sell_price == 150);
+    g_item_price = 120;
+
+    // Feats as feats.txt has them
+    CHECK(cat.feat_rule(0).attributes == std::vector<int>{0} && cat.feat_rule(0).max == 20 && cat.feat_rule(4).armor);
+    cat.parse_feats("Feats\n{\n\"Feat\"\n{\n\"InternalName\" \"Sneaking\"\n\"MaxValue\" \"12\"\n\"Base1\" \"Wits\"\n\"Base2\" \"Stealth\"\n"
+                    "\"Base3\" \"Dexterity\"\n}\n\"Feat\"\n{\n\"InternalName\" \"Something_New\"\n\"MaxValue\" \"3\"\n}\n}\n");
+    CHECK(cat.feat_rule(6).max == 12 && cat.feat_rule(6).attributes == (std::vector<int>{8, 1}) &&
+          cat.feat_rule(6).abilities == std::vector<int>{7});
+    CHECK(cat.feat_rule(5).max == 10);
+    cat.parse_feats("\"InternalName\" \"Hacking\"\n\"Base0\" \"Computer\"\n\"Base10\" \"Auspex\"\n\"Base_Note\" \"Wits\"\n");
+    CHECK(cat.feat_rule(7).max == 10 && cat.feat_rule(7).abilities == std::vector<int>{8} && // 10: the game's own default
+          cat.feat_rule(7).disciplines == std::vector<int>{1} && cat.feat_rule(7).attributes.empty());
+
+    // The disciplines a character has, and those of a clan
+    snap.disc_owned = 0;
+    CHECK(giltui::character_disciplines(snap) == (std::vector<int>{2, 7, 8})); // Brujah
+    snap.disc_owned = (1u << 1) | (1u << 9);
+    snap.disciplines[4] = 2;
+    CHECK(giltui::character_disciplines(snap) == (std::vector<int>{1, 4, 9}));
+    snap.disc_owned = 0x7FF; // all there at 0 points: that says nothing
+    CHECK(giltui::character_disciplines(snap) == (std::vector<int>{2, 4, 7, 8}));
+    snap.disc_owned = 0;
+    snap.disciplines[4] = 0;
+    cat.parse_clan_docs("\"Name\" \"Brujah \"\n\"Description\" \"x\"\nDisciplines\n{\n\"Celerity\" \"1\"\n\"Auspex\" \"1\"\n}\n"
+                        "\"Name\" \"Brujah\"\n\"Description\" \"y\"\n\"Potence\" \"1\"\n");
+    CHECK(cat.clan_disciplines("Brujah") == (std::vector<int>{2, 1}) && cat.clan_disciplines("Nobody").empty());
+    for (int i = 0; i < giltui::kNumDisciplines; ++i) CHECK(std::strcmp(giltui::kDisciplineDefs[i].display_name, giltui::kDisciplineLabels[i]) == 0);
+
+    // The stained-glass sheet: nine gems and "/ 9", each its own element; the feats by the rules
+    {
+        giltui::RoseSheet rose;
+        giltui::TraitRules nine;
+        nine.refresh(&host, snap);
+        giltui::RoseSheet::Page page;
+        page.snap = &snap;
+        page.catalog = &cat;
+        page.rules = &nine;
+        page.clan = "Brujah";
+        page.font_display = page.font_text = page.font_caps = "Tahoma";
+        page.still = true;
+        rose.move(snap, 'd'); // the first attribute
+        CHECK(rose.selected().kind == giltui::RoseSheet::Kind::Attribute && rose.selected().index == 0);
+        MockHostState glass;
+        BLSE_HostAPI glass_host = make_mock_host(glass);
+        giltui::UiCanvas sheet;
+        sheet.attach(&glass_host);
+        for (int i = 0; i < 40; ++i) {
+            sheet.begin_frame(vp);
+            rose.draw(sheet, page, 1.0f, 0.05f);
+            sheet.end_frame();
+        }
+        int gems = 0;
+        for (int i = 0; i < 12; ++i) {
+            const auto it = glass.elements.find("ms.rs.dg" + std::to_string(i));
+            if (it != glass.elements.end() && it->second.kind != "text") ++gems;
+        }
+        CHECK(gems == 9 && glass.elements["ms.rs.dgo"].text == "/ 9");
+        CHECK(glass.elements["ms.rs.hu2"].text == "/ 9"); // Humanity's limit in this test
+    }
+
+    // One process: each purchase is answered by a snapshot before the next one is sent
+    {
+        auto live_p = std::make_unique<giltui::MenuSnapshot>(snap);
+        live_p->xp = 80;
+        auto shop_p = std::make_unique<giltui::MenuSuite>();
+        std::vector<std::string> bought;
+        shop_p->init(&host, [&](const giltui::MenuRequestMsg& req) {
+            bought.push_back(req.classname);
+            live_p->xp -= 40;
+            shop_p->apply_snapshot(*live_p);
+        }, nullptr);
+        shop_p->apply_snapshot(*live_p);
+        shop_p->set_open_for_preview(giltui::MenuTab::Upgrades);
+        CHECK(shop_p->stage_upgrade(0, 0, +1) && shop_p->stage_upgrade(1, 0, +1));
+        CHECK(shop_p->staged_xp_spent() == 40 + 32);
+        shop_p->apply_staged_upgrades();
+        CHECK(bought == (std::vector<std::string>{"strength", "brawl"}) && shop_p->staged_xp_spent() == 0);
+        // A limit that sank below what is staged takes only those points away
+        live_p->xp = 80;
+        shop_p->apply_snapshot(*live_p);
+        CHECK(shop_p->stage_upgrade(0, 0, +1) && shop_p->stage_upgrade(1, 0, +1));
+        g_trait_max = 5;
+        shop_p->apply_snapshot(*live_p);
+        CHECK(shop_p->staged_xp_spent() == 32); // Strength is at 5 already, Brawl may go to 5
+        g_trait_max = 9;
+    }
+
+    // Seen from outside, the dot is there only if asked for, if the game has a crosshair itself, or as the eye's pupil
+    giltui::HudScreen hud;
+    hud.reset();
+    giltui::HudSnapshot hs{};
+    hs.in_level = 1;
+    hs.health = hs.max_health = 100;
+    hs.blood = 40;
+    hs.max_blood = 50;
+    auto dot = [&](bool third, bool game_xh, bool on, bool in_third) {
+        hud.set_view(third, game_xh);
+        hud.set_crosshair_config(on, in_third);
+        for (int i = 0; i < 90; ++i) {
+            canvas.begin_frame(vp);
+            hud.update_and_draw(canvas, hs, 0.016f, false, false);
+            canvas.end_frame();
+        }
+        return mock.elements.count("hud.xh") == 1;
+    };
+    CHECK(dot(false, false, true, false));
+    CHECK(!dot(true, false, true, false));
+    CHECK(dot(true, true, true, false));
+    CHECK(dot(true, false, true, true));
+    CHECK(!dot(false, false, false, true));
+    check_all_elements_in_bounds(mock, "hud with a blood pool of 50");
+}
+
 int main(int argc, char** argv) {
     if (argc == 3 && std::strcmp(argv[1], "--lang") == 0) {
         g_preview_lang = argv[2];
@@ -5526,6 +5743,7 @@ int main(int argc, char** argv) {
     test_audit_regressions();
     test_kept_groups();
     test_performance_optimizations();
+    test_values_of_other_mods();
 
     if (g_failures == 0) {
         std::printf("ALL GILTUI TESTS PASSED\n");

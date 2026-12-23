@@ -1,4 +1,5 @@
 #include "world_state.h"
+#include "menu_data.h"
 #include "lang.h"
 #include "weapon_icons.h"
 #include <algorithm>
@@ -48,9 +49,9 @@ const char* kPythonPollHelper =
     "        bp = g(p, ('bloodpool',), -1)\n"
     "        mbp = 15\n"
     "        if bp > mbp: mbp = bp\n"
-    "        hum = g(p, ('humanity',), -1)\n"
+    "        hum = g(p, ('base_humanity', 'humanity'), -1)\n"
     "        masq = g(p, ('masquerade',), -1)\n"
-    "        xp = g(p, ('experience',), -1)\n"
+    "        xp = g(p, ('base_experience', 'experience'), -1)\n"
     "        mon = g(p, ('money',), -1)\n"
     "        if not full: return '%d\\t%d\\t%d\\t%d\\t%d\\t%d\\t%d\\t%d' % (hp, mhp, bp, mbp, hum, masq, xp, mon)\n"
     "        wcls = ''\n"
@@ -343,6 +344,7 @@ void WorldStateBridge::poll_player_python() {
         char prev_wcls[64];
         copy_str(prev_wcls, sizeof(prev_wcls), world_snap_.weapon_class);
         if (parse_poll_line(buf, world_snap_)) {
+            world_snap_.max_blood = player_blood_max(host_, world_snap_.max_blood); // Python has no way to ask
             if (std::strcmp(prev_wcls, world_snap_.weapon_class) != 0 ||
                 (world_snap_.weapon_class[0] && !world_snap_.weapon_name[0])) {
                 resolve_weapon_info(world_snap_.weapon_class);
@@ -472,7 +474,6 @@ void WorldStateBridge::handle_stat_change(const void* payload, size_t size) {
         poll_requested_ = true;
     } else if (std::strcmp(stat, "bloodpool") == 0) {
         world_snap_.blood = new_v;
-        if (world_snap_.max_blood < 15) world_snap_.max_blood = 15;
         if (new_v > world_snap_.max_blood) world_snap_.max_blood = new_v;
     } else if (std::strcmp(stat, "humanity") == 0) {
         // Only update cached humanity value here; genuine Humanity Lost/Gained notifications are

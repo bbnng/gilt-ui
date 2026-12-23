@@ -2,6 +2,7 @@
 #define GILTUI_MENU_DATA_H
 
 #include "blse_api.h"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,7 +13,7 @@
 namespace giltui {
 
 constexpr uint32_t kMenuProtoMagic   = 0x424D5531u; // "BMU1"
-constexpr uint32_t kMenuProtoVersion = 2u;
+constexpr uint32_t kMenuProtoVersion = 3u;
 
 constexpr const char* kTopicMenuReq  = "giltui.menu.req";
 constexpr const char* kTopicMenuSnap = "giltui.menu.snap";
@@ -113,6 +114,7 @@ struct MenuSnapshot {
     uint8_t attributes[kNumAttributes] = {};
     uint8_t abilities[kNumAbilities] = {};
     uint8_t disciplines[kNumDisciplines] = {};
+    uint16_t disc_owned = 0; // a bit for each discipline the character has, also at 0 points; 0: not known
     int8_t  feats[14] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}; // live engine feats (-1 = compute from base stats)
 
     int32_t item_count = 0;
@@ -197,8 +199,48 @@ const char* clan_name_from_id(int clan_id);
 // XP cost to buy the next rank of a stat (kind: 0=attribute, 1=ability, 2=discipline, 3=humanity).
 // Matches VTMB's vdata/system/stats.txt (CVStatSubCost_t::GetCostToBuy). Returns 0 when already maxed.
 int stat_upgrade_cost(int kind, int current_rank);
+
+// The limits and prices of the player's traits, asked from the game each time a snapshot arrives (BLSE's
+// player_trait), so what other mods change is in them. Without it: the game's own numbers.
+class TraitRules {
+public:
+    static constexpr int kMaxRank = 15;
+    void refresh(const BLSE_HostAPI* host, const MenuSnapshot& snap);
+    // kind: 0 attribute, 1 ability, 2 discipline, 3 humanity. max_rank: the highest rank to be bought.
+    int max_rank(int kind, int index) const;
+    // Experience for the step from `rank` up; 0 when there is none (what cannot be bought further ends at max_rank).
+    int cost(int kind, int index, int rank) const;
+private:
+    static constexpr int kTraits = kNumAttributes + kNumAbilities + kNumDisciplines + 1;
+    static int slot(int kind, int index);
+    struct Rule { bool known = false; int max = 0; std::array<int, kMaxRank> cost{}; };
+    std::array<Rule, kTraits> rules_{};
+    bool nosferatu_ = false;
+};
+// How much blood the player can hold, as the game has it; `fallback` when it cannot be asked. World side only: the
+// game sends the window no numbers above 15.
+int player_blood_max(const BLSE_HostAPI* host, int fallback);
+
+// What a feat is made of (vdata/system/feats.txt). The order is that of MenuSnapshot::feats.
+constexpr int kNumFeats = 14;
+struct FeatRule {
+    std::vector<int> attributes, abilities, disciplines; // indexes into the k...Defs
+    bool armor = false;
+    int max = 10; // the game's when feats.txt names none
+
+    bool has_attribute(int i) const { return std::find(attributes.begin(), attributes.end(), i) != attributes.end(); }
+    bool has_ability(int i) const { return std::find(abilities.begin(), abilities.end(), i) != abilities.end(); }
+};
 ItemCategory classify_item(const std::string& classname, const std::string& item_type);
 const char* python_menu_helper_source();
+
+std::array<FeatRule, kNumFeats> default_feat_rules();
+class MenuCatalog;
+const FeatRule& feat_rule_of(const MenuCatalog* catalog, int feat); // the standard one without a catalog
+int feat_sum(const MenuSnapshot& snap, const FeatRule& rule);        // what the points give, without effects
+int feat_value(const MenuSnapshot& snap, int feat, const FeatRule& rule); // the game's own number, or that sum when it is not known
+// The character's disciplines, also those without a point yet, in the order of kDisciplineDefs.
+std::vector<int> character_disciplines(const MenuSnapshot& snap);
 
 // Screen-side static data cache (reads vdata once through BLSE read_file + item_info).
 class MenuCatalog {
@@ -215,7 +257,11 @@ public:
     std::string stat_help_text(const std::string& internal_name) const;
     // What the game says about a clan (vdata/system/clandoc000.txt); empty if it says nothing.
     std::string clan_text(const std::string& clan_name) const;
+    // The disciplines a clan starts with (the same file), as indexes into kDisciplineDefs; empty if it says nothing.
+    std::vector<int> clan_disciplines(const std::string& clan_name) const;
     int resolve_xp_award(const std::string& raw) const;
+    const FeatRule& feat_rule(int feat) const { return feat_rules_[static_cast<size_t>(feat)]; }
+    void refresh_prices(const MenuSnapshot& snap); // of what the player carries: a mod may have changed them since
     // Returns a concise single-line Skyrim-style objective for the top-center quest banner
     // (override file -> the language file's -> the journal text made shorter).
     std::string short_quest_objective(const std::string& quest_title, int stage_id,
@@ -229,6 +275,7 @@ public:
     void parse_map_names(const char* text);
     void parse_stat_help(const char* text);
     void parse_clan_docs(const char* text);
+    void parse_feats(const char* text);
     void parse_item_vdata(const char* text, ItemCatalogMeta& meta) const;
 
     // Allows offline tests / demo to inject parsed metadata cleanly.
@@ -237,6 +284,7 @@ public:
 private:
     bool read_game_file(const char* path, std::string& out) const;
     void finalize_effect_summary(ItemCatalogMeta& meta) const;
+    void read_live_price(ItemCatalogMeta& meta) const;
 
     const BLSE_HostAPI* host_ = nullptr;
     bool loaded_ = false;
@@ -248,6 +296,8 @@ private:
     std::unordered_map<std::string, std::string> map_names_;
     std::unordered_map<std::string, std::string> stat_help_;
     std::unordered_map<std::string, std::string> clan_text_;
+    std::unordered_map<std::string, std::vector<int>> clan_disciplines_;
+    std::array<FeatRule, kNumFeats> feat_rules_ = default_feat_rules();
     std::unordered_map<std::string, std::string> quest_obj_overrides_;
 };
 

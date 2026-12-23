@@ -26,6 +26,7 @@ public:
     struct Page {
         const MenuSnapshot* snap = nullptr;
         const MenuCatalog* catalog = nullptr;
+        const TraitRules* rules = nullptr; // how high each trait goes
         const char* clan = "";          // the clan's name
         std::string place;              // where the character is
         const char* font_display = "";
@@ -56,10 +57,9 @@ public:
 
     // The disciplines shown (at most five), as indices of kDisciplineDefs.
     static std::vector<int> shown_disciplines(const MenuSnapshot& snap);
-    // A feat's value: the game's own number, or attribute + ability when it is not known.
-    static int feat_value(const MenuSnapshot& snap, int feat);
 
 private:
+    const MenuCatalog* catalog_ = nullptr; // of the page drawn last: which feats a trait counts for
     Selection sel_;
     Selection focus_;          // what focus_anim_ belongs to
     float focus_anim_ = 1.0f;  // 0..1 since the selection changed
