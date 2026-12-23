@@ -1912,15 +1912,32 @@ void close_game_console() {
     if (closed && g.host->log) g.host->log("GiltUI: the game's own console was open; closed, so that the menu's buttons work");
 }
 
-void press_menu_button(const std::string& path) {
+// What becomes of each click on the main menu goes to the log: a click that does nothing can be explained then.
+void log_menu_click(const std::string& what) {
+    static int lines = 0;
+    if (lines >= 40 || !g.host || !g.host->log) return;
+    ++lines;
+    g.host->log(("GiltUI: main menu: " + what).c_str());
+}
+
+bool press_menu_button(const std::string& path) {
     close_game_console(); // also with GiltUI's console off: the game would not take the button otherwise
-    const int ok = g.host->menu_press(g.host->context, "game_menu", path.c_str());
-    if (!ok && g.host->log) g.host->log(("GiltUI: the game's menu did not take the button " + path).c_str());
+    const bool ok = g.host->menu_press(g.host->context, "game_menu", path.c_str()) != 0;
+    log_menu_click("button " + path + (ok ? " handed to the game" : " refused by the game"));
+    return ok;
 }
 
 void press_front_button(int index) {
-    if (index < 0 || index >= static_cast<int>(g.front_view.buttons.size()) || !front_available()) return;
-    if (g.transition.is_closing()) return;
+    if (index < 0) return; // no button
+    if (index >= static_cast<int>(g.front_view.buttons.size()) || !front_available()) {
+        log_menu_click("click on button " + std::to_string(index) + " dropped: " +
+                       (front_available() ? "the menu has only " + std::to_string(g.front_view.buttons.size()) + " buttons" : "BLSE is too old"));
+        return;
+    }
+    if (g.transition.is_closing()) {
+        log_menu_click("click on button " + std::to_string(index) + " dropped: the screen is fading to black");
+        return;
+    }
     const auto& btn = g.front_view.buttons[static_cast<size_t>(index)];
     if (btn.path == "__giltui_mcm") {
         open_mcm();
@@ -1929,7 +1946,8 @@ void press_front_button(int index) {
     if (should_transition_front_button(btn, g.front_view.in_level)) {
         const std::string path = btn.path;
         g.transition.start_in_hold([path]() {
-            if (front_available()) press_menu_button(path);
+            // Refused: back to the menu at once, not after the ten seconds the screen may stay black.
+            if (!front_available() || !press_menu_button(path)) g.transition.start_out(0.02f, 0.25f);
         }, 0.36f, 10.0f, 0.56f);
         return;
     }
@@ -3334,7 +3352,11 @@ void BLSE_CALL on_key_down(const char*, const void* payload, size_t size, void*)
 }
 
 void BLSE_CALL on_hud_click(const char*, const void* payload, size_t size, void*) {
-    if (!g.bridge.is_screen_active() || g.console.is_open()) return;
+    if (!g.bridge.is_screen_active()) return;
+    if (g.console.is_open()) {
+        if (g.front_drawing) log_menu_click("click dropped: GiltUI's console is open");
+        return;
+    }
     char id[64] = {}, btn[32] = {}, xs[32] = {}, ys[32] = {};
     giltui::parse_nul_field(payload, size, 0, id, sizeof(id));
     giltui::parse_nul_field(payload, size, 1, btn, sizeof(btn));
