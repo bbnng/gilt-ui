@@ -27,8 +27,9 @@ Almost every part can be switched off on its own in the MCM. Two parts are off u
 ## Requirements
 
 - *Vampire: The Masquerade – Bloodlines* with the **Unofficial Patch**.
-- [BLSE](https://github.com/bbnng/bloodlines-script-extender) **0.8** or newer. Head bob and the stained-glass character
-  sheet need **0.8.1**.
+- [BLSE](https://github.com/bbnng/bloodlines-script-extender) **0.8** or newer, **0.8.2** recommended: with an older one, the
+  main menu's buttons do nothing as soon as another mod gives them sounds. Head bob and the stained-glass character sheet
+  need **0.8.1**.
 
 Works in single player and with Memory Limit Expansion's split mode. If Advanced Character Creation is
 installed, its editor becomes a step of character creation.
