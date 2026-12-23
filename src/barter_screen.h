@@ -185,6 +185,7 @@ private:
     uint32_t rows_version_ = 0;
     int cat_counts_[static_cast<int>(ItemCategory::Count)] = {};
     bool cols_valid_ = false;
+    uint32_t cols_lang_ = 0;
     uint32_t cols_rows_ver_ = 0;
     int cols_list_id_ = -1;
     bool cols_searching_ = false;

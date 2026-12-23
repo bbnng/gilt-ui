@@ -1,6 +1,6 @@
 {
   "name": "GiltUI",
-  "version": "1.1",
+  "version": "1.2",
   "author": "bbnng",
   "description": "Gothic anti-aliased UI overhaul for Vampire: The Masquerade - Bloodlines.",
   "ini": "giltui.ini",
@@ -9,6 +9,14 @@
     {
       "name": "Interface",
       "controls": [
+        { "type": "header", "label": "Language", "column": 0 },
+        {
+          "type": "choice", "section": "Language", "key": "language",
+          "label": "Text Language", "default": "auto",
+          "choices": ["auto", "english", "german", "russian", "chinese", "turkish"],
+          "labels": ["Automatic", "English", "Deutsch", "Русский", "简体中文", "Türkçe"],
+          "description": "The language of GiltUI's own texts. Automatic follows the language of your game. The texts are in the mod's folder under vdata\\giltui\\languages and can be edited."
+        },
         { "type": "header", "label": "HUD & Subtitles", "column": 0 },
         {
           "type": "slider", "section": "HUD", "key": "ui_scale",

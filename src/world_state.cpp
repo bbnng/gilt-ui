@@ -1,4 +1,5 @@
 #include "world_state.h"
+#include "lang.h"
 #include "weapon_icons.h"
 #include <algorithm>
 #include <cctype>
@@ -184,9 +185,8 @@ void format_readable_name(const char* raw, char* out, size_t out_cap) {
 
 void format_upper_name(const char* raw, char* out, size_t out_cap) {
     format_readable_name(raw, out, out_cap);
-    for (size_t i = 0; out[i]; ++i) {
-        out[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[i])));
-    }
+    const std::string s = lang::cut(lang::upper(lang::tr(std::string(out))), out_cap - 1);
+    std::memcpy(out, s.c_str(), s.size() + 1);
 }
 
 bool parse_poll_line(const char* line, HudSnapshot& snap) {

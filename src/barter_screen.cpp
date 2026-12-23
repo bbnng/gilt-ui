@@ -1,4 +1,5 @@
 #include "barter_screen.h"
+#include "lang.h"
 #include "item_atlas.h"
 #include "menu_chrome.h"
 #include "ui_kit.h"
@@ -36,17 +37,10 @@ constexpr int kQuickLootVisibleRows = 7;
 constexpr float kEmptiedMashSeconds = 0.8f;  // E pressed again this soon on a container just emptied is ignored
 constexpr float kBarterSpinDegPerSec = 7.0f;
 
-std::string lower_copy(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
+std::string lower_copy(const std::string& s) { return lang::lower(s); }
 
-std::string upper_copy(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return out;
-}
+// In the player's language and in capitals, for titles.
+std::string upper_copy(const std::string& s) { return lang::upper(lang::tr(s)); }
 
 std::string format_money(int dollars) {
     const bool neg = dollars < 0;
@@ -748,20 +742,20 @@ void BarterScreen::rebuild_rows() {
         } else {
             dname = it.classname;
         }
-        if (is_ammo) {
+        if (is_ammo && lang::game_is_english()) { // other languages name their ammunition in their own words
             const std::string low_d = lower_copy(dname);
             if (low_d.find("ammo") == std::string::npos &&
                 low_d.find("round") == std::string::npos &&
                 low_d.find("shell") == std::string::npos &&
                 low_d.find("bolt") == std::string::npos &&
                 low_d.find("clip") == std::string::npos) {
-                dname += " Ammo";
+                dname = lang::fill("%s Ammo", {dname});
             }
         }
 
         if (!q.empty()) {
             const std::string dn = lower_copy(dname);
-            const std::string tl = meta ? lower_copy(meta->type_label) : std::string();
+            const std::string tl = meta ? lower_copy(lang::tr(meta->type_label)) : std::string();
             if (dn.find(q) == std::string::npos && tl.find(q) == std::string::npos) continue;
         }
 
@@ -915,9 +909,9 @@ void BarterScreen::execute_trade_selected() {
 
     if (is_loot) {
         const bool storing = (!is_quickloot() && selling_);
-        feedback_msg_ = (storing ? "Stored " : "Taken ") + row.display_name;
+        feedback_msg_ = lang::fill(storing ? "Stored %s" : "Taken %s", {row.display_name});
     } else {
-        feedback_msg_ = (selling_ ? "Sold " : "Purchased ") + row.display_name + " (" + format_money(row.price) + ")";
+        feedback_msg_ = lang::fill(selling_ ? "Sold %s (%s)" : "Purchased %s (%s)", {row.display_name, format_money(row.price)});
     }
     feedback_is_error_ = false;
     feedback_timer_ = 2.4f;
@@ -1694,7 +1688,7 @@ void BarterScreen::draw_full_barter(UiCanvas& canvas, float dt, float alpha) {
     };
     const int list_id = static_cast<int>(category_) + (selling_ ? 100 : 0) + (is_loot ? 200 : 0);
     const bool searching = !search_.empty();
-    if (!cols_valid_ || cols_rows_ver_ != rows_version_ || cols_list_id_ != list_id ||
+    if (!cols_valid_ || cols_lang_ != lang::generation() || cols_rows_ver_ != rows_version_ || cols_list_id_ != list_id ||
         cols_searching_ != searching || cols_fit_ != mf.fit || cols_x0_ != kColName ||
         cols_x1_ != kPadR || cols_vp_w_ != last_vp_.width || cols_vp_h_ != last_vp_.height) {
         columns_.begin(list_id, searching);
@@ -1708,6 +1702,7 @@ void BarterScreen::draw_full_barter(UiCanvas& canvas, float dt, float alpha) {
         }
         columns_.place(kColumns, kColName, kPadR);
         cols_valid_ = columns_.measured();
+        cols_lang_ = lang::generation();
         cols_rows_ver_ = rows_version_;
         cols_list_id_ = list_id;
         cols_searching_ = searching;

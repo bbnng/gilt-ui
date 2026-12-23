@@ -1,4 +1,5 @@
 #include "hud_screen.h"
+#include "lang.h"
 #include "ui_kit.h"
 #include "weapon_icon_bounds.h"
 #include "weapon_icons.h"
@@ -787,7 +788,7 @@ void HudScreen::draw_weapon_list(UiCanvas& canvas) {
             vis_w = 0.0f;
         }
 
-        char upper[64];
+        char upper[128];
         format_upper_name(wlist_.names[i][0] ? wlist_.names[i] : wlist_.classes[i], upper, sizeof(upper));
         const float text_x = fx ? (left + vis_w + vp.rx(14.0f) + slide) : (right - vis_w - vp.rx(14.0f) + slide);
         const int name_px = vp.font_px(hl ? 15.0f : 13.0f);
@@ -1062,7 +1063,7 @@ void HudScreen::draw_combat_cluster(UiCanvas& canvas, const HudSnapshot& snap) {
     if (disc_id && disc_alpha_mul > 0.01f) {
         disc_id = canonical_discipline(disc_id);
         const DisciplineIconMeta* dmeta = find_discipline_meta(disc_id);
-        char caption[40] = {};
+        char caption[64] = {};
         if (std::strcmp(disc_id, "blood_healing") == 0) {
             std::strncpy(caption, "BLOODHEAL", sizeof(caption) - 1);
         } else if (std::strcmp(disc_id, "blood_buff") == 0) {
@@ -1541,7 +1542,7 @@ void HudScreen::draw_toasts(UiCanvas& canvas) {
                            mul_alpha(theme::kGiltCaption, ta), theme::kZToast + 2);
         }
 
-        char upper_title[64];
+        char upper_title[192];
         format_upper_name(t.title.c_str(), upper_title, sizeof(upper_title));
         std::snprintf(id, sizeof(id), "hud.ts%u.t", static_cast<unsigned>(i));
         canvas.text(id, upper_title, text_x + slide, cur_y + vp.ry(16.0f),
@@ -1585,7 +1586,12 @@ void HudScreen::draw_subtitles(UiCanvas& canvas) {
                 const unsigned char c = static_cast<unsigned char>(s[i]);
                 if (std::isalpha(c) && !std::isupper(c)) { all_upper = false; break; }
             }
-            if (all_upper) {
+            if (all_upper && std::any_of(s.begin(), s.begin() + static_cast<std::ptrdiff_t>(colon), [](char c) { return (c & 0x80) != 0; })) {
+                // Letters beyond ASCII: small ones after the first character.
+                size_t first = 1;
+                while (first < colon && (static_cast<unsigned char>(s[first]) & 0xC0) == 0x80) ++first;
+                s = s.substr(0, first) + lang::lower(s.substr(first, colon - first)) + s.substr(colon);
+            } else if (all_upper) {
                 bool word_start = true;
                 for (size_t i = 0; i < colon; ++i) {
                     const unsigned char c = static_cast<unsigned char>(s[i]);
@@ -1611,6 +1617,7 @@ void HudScreen::draw_subtitles(UiCanvas& canvas) {
         std::string low = s;
         for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const bool has_colon = (low.find(':') != std::string::npos);
+        if (const int kind = lang::notice_kind(s)) return static_cast<uint8_t>(kind); // a translated game's own notices
         if (low.rfind("effect gained:", 0) == 0 ||
             low.rfind("effect lost:", 0) == 0 ||
             low.rfind("lurking:", 0) == 0 ||
@@ -1929,13 +1936,7 @@ void HudScreen::draw_tutorial_popup(UiCanvas& canvas) {
 
     // Tracked uppercase gothic header
     std::string raw_title = tut_shown_.title.empty() ? "TUTORIAL" : tut_shown_.title;
-    std::string tracked;
-    tracked.reserve(raw_title.size() * 2);
-    for (size_t i = 0; i < raw_title.size(); ++i) {
-        char c = static_cast<char>(std::toupper(static_cast<unsigned char>(raw_title[i])));
-        tracked.push_back(c);
-        if (i + 1 < raw_title.size() && c != ' ') tracked.push_back(' ');
-    }
+    const std::string tracked = lang::tracked(raw_title);
     canvas.text("hud.tut.tt", tracked.c_str(), mf.x(960.0f), mf.y(y0_ref + 44.0f) + y_off,
                 mul_alpha(theme::kGilt, a), mf.font(19.0f), font_display_.c_str(), 700, 0, 1, 1, Z + 6);
     canvas.needle_rule("hud.tut.rl", mf.x(960.0f), mf.y(y0_ref + 74.0f) + y_off,
@@ -1974,17 +1975,6 @@ void HudScreen::draw_quest_banner(UiCanvas& canvas) {
     const int Z = theme::kZToast + 6;
     const float cx = 0.5f;
 
-    auto make_tracked_upper = [](const std::string& s) -> std::string {
-        std::string out;
-        out.reserve(s.size() * 2);
-        for (size_t i = 0; i < s.size(); ++i) {
-            const char c = static_cast<char>(std::toupper(static_cast<unsigned char>(s[i])));
-            out.push_back(c);
-            if (i + 1 < s.size() && c != ' ') out.push_back(' ');
-        }
-        return out;
-    };
-
     auto stage_alpha = [](float local_t, float dur, float fade_in, float fade_out) -> float {
         if (local_t <= 0.0f || local_t >= dur) return 0.0f;
         const float a_in  = clampf(local_t / std::max(0.01f, fade_in), 0.0f, 1.0f);
@@ -2006,13 +1996,13 @@ void HudScreen::draw_quest_banner(UiCanvas& canvas) {
             // Stage 1: "STARTED: <QUEST NAME>"
             local_t = t;
             a = stage_alpha(local_t, 3.40f, 0.40f, 0.55f);
-            headline = make_tracked_upper("STARTED: " + qb.title);
+            headline = lang::tracked(lang::fill("Started: %s", {qb.title}));
         } else if (!qb.objective.empty() && t >= 3.60f) {
             // Stage 2: Objective reveal right after quest start
             const float obj_dur = 4.60f + std::min(1.4f, static_cast<float>(qb.objective.size()) * 0.012f);
             local_t = t - 3.60f;
             a = stage_alpha(local_t, obj_dur, 0.35f, 0.65f);
-            caption = make_tracked_upper("CURRENT OBJECTIVE");
+            caption = lang::tracked("CURRENT OBJECTIVE");
             body = qb.objective;
         }
     } else if (qb.kind == QuestBannerKind::Updated) {
@@ -2020,22 +2010,22 @@ void HudScreen::draw_quest_banner(UiCanvas& canvas) {
         local_t = t;
         a = stage_alpha(local_t, dur, 0.35f, 0.65f);
         if (!qb.title.empty()) {
-            caption = make_tracked_upper(qb.title);
+            caption = lang::tracked(qb.title);
         } else {
-            caption = make_tracked_upper("OBJECTIVE UPDATED");
+            caption = lang::tracked("OBJECTIVE UPDATED");
         }
         body = qb.objective;
     } else if (qb.kind == QuestBannerKind::Completed) {
         local_t = t;
         a = stage_alpha(local_t, 4.20f, 0.38f, 0.65f);
-        headline = make_tracked_upper("COMPLETED: " + qb.title);
+        headline = lang::tracked(lang::fill("Completed: %s", {qb.title}));
         headline_col = 0xEED084FFu;
         body = qb.reward_text;
         body_italic = true;
     } else { // Failed
         local_t = t;
         a = stage_alpha(local_t, 4.20f, 0.38f, 0.65f);
-        headline = make_tracked_upper("FAILED: " + qb.title);
+        headline = lang::tracked(lang::fill("Failed: %s", {qb.title}));
         headline_col = theme::kAlarm;
         rule_col = theme::kAlarm;
         body = qb.objective;
@@ -2169,7 +2159,7 @@ void HudScreen::draw_progress_bar(UiCanvas& canvas) {
     const bool is_expl = ((prog_shown_.flags & 0x20u) != 0u) || ((prog_shown_.flags & 0x40u) != 0u) ||
                          (raw_low.find("explos") != std::string::npos);
 
-    char label[64] = {};
+    char label[128] = {};
     if (prog_result_state_ == 1) {
         if (is_expl) std::snprintf(label, sizeof(label), "EXPLOSIVE ARMED");
         else if (is_lock) std::snprintf(label, sizeof(label), "UNLOCKED");

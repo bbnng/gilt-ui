@@ -1,4 +1,5 @@
 #include "ui_kit.h"
+#include "lang.h"
 
 #include <cctype>
 #include <cstdio>
@@ -8,6 +9,8 @@
 namespace giltui {
 
 const char* clan_seal_path(const char* clan_name, bool broken) {
+    const std::string english = lang::english_clan(clan_name ? clan_name : "");
+    clan_name = english.c_str();
     char k[64];
     size_t n = 0;
     if (clan_name) {
@@ -64,6 +67,12 @@ float text_w_ref(const UiCanvas& canvas, const MenuFrame& mf, const char* str, i
     float w = 0.0f, h = 0.0f;
     if (canvas.measure_text(str, size_px, face, weight, flags, w, h) && w > 0.0f) return w * mf.w / mf.fit;
     return static_cast<float>(std::strlen(str)) * static_cast<float>(size_px) * 0.5f / mf.fit;
+}
+
+int fit_px(const UiCanvas& canvas, const MenuFrame& mf, const char* str, float size, const char* face, int weight, float room, int flags) {
+    const int px = mf.font(size);
+    const float w = text_w_ref(canvas, mf, str, px, face, weight, flags);
+    return w > room && room > 0.0f ? std::max(mf.font(size * 0.55f), static_cast<int>(static_cast<float>(px) * room / w)) : px;
 }
 
 void ListColumns::begin(int list, bool searching) {

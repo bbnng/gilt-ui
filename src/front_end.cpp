@@ -1,4 +1,5 @@
 #include "front_end.h"
+#include "lang.h"
 #include "ui_kit.h"
 
 #include <algorithm>
@@ -39,9 +40,8 @@ float smooth01(float t) {
 
 void upper_into(const std::string& s, char* out, size_t cap) {
     if (!out || cap == 0) return;
-    size_t n = std::min(s.size(), cap - 1);
-    for (size_t i = 0; i < n; ++i) out[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[i])));
-    out[n] = '\0';
+    const std::string shown = lang::cut(lang::upper(lang::tr(s)), cap - 1);
+    std::memcpy(out, shown.c_str(), shown.size() + 1);
 }
 
 float text_h_ref(const UiCanvas& canvas, const MenuFrame& mf, const std::string& s, int size_px,
@@ -211,7 +211,7 @@ void FrontEnd::draw_menu(UiCanvas& canvas, const FrontView& v, float dt) {
                 const uint32_t fg = dlg_act_hovered_ ? 0xF0DCACFFu : 0xDED4C0FFu;
                 canvas.box("fe.dlg.act", ax, ay, aw, ah, bg, bd, cz + 1);
                 canvas.clickable("fe.dlg.act", true);
-                char lbl[64];
+                char lbl[128];
                 upper_into(act.label, lbl, sizeof(lbl));
                 const int b_px = std::clamp(static_cast<int>(std::lround(act.h * 0.54f)), 13, 22);
                 canvas.text("fe.dlg.act.t", lbl, ax + aw * 0.5f, ay + ah * 0.5f, fg, b_px, caps_face_,

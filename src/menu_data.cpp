@@ -1,4 +1,5 @@
 #include "menu_data.h"
+#include "lang.h"
 #include "quest_objectives.h"
 #include "world_state.h"
 
@@ -342,7 +343,7 @@ bool MenuCatalog::read_game_file(const char* path, std::string& out) const {
     }
     size_t n = std::min(sz, buf.size() - 1);
     buf[n] = '\0';
-    out.assign(buf.data(), n);
+    out = lang::from_game(std::string(buf.data(), n));
     return true;
 }
 
@@ -362,24 +363,12 @@ void MenuCatalog::ensure_loaded() {
     if (read_game_file("vdata/system/stats.txt", text)) parse_stat_help(text.c_str());
     if (read_game_file("vdata/system/clandoc000.txt", text)) parse_clan_docs(text.c_str());
     if (read_game_file("vdata/giltui/quest_objectives.txt", text)) parse_quest_objectives(text.c_str());
-    if (read_game_file("vdata/giltui/item_descriptions.txt", text)) parse_item_descriptions(text.c_str());
 }
 
-void MenuCatalog::parse_item_descriptions(const char* text) {
-    if (!text) return;
-    const char* p = text;
-    while (*p) {
-        const char* eol = p;
-        while (*eol && *eol != '\n') ++eol;
-        std::string line(p, eol);
-        p = *eol ? eol + 1 : eol;
-        std::string k, v;
-        if (parse_kv_line(line, k, v) >= 2) {
-            std::string kl = to_lower(k);
-            if (!kl.empty() && !v.empty() && kl != "itemdescriptions") {
-                item_desc_overrides_[kl] = v;
-            }
-        }
+void MenuCatalog::refresh_texts() {
+    for (auto& kv : items_) {
+        const std::string* own = lang::item(kv.first);
+        kv.second.description = own ? *own : kv.second.game_description;
     }
 }
 
@@ -637,6 +626,7 @@ void MenuCatalog::parse_clan_docs(const char* text) {
             clan = to_lower(trim_copy(v)); // "Brujah " in the Unofficial Patch
         } else if (kl == "description" && !clan.empty() && !v.empty()) {
             clan_text_.emplace(clan, v); // the player's clans come before the other characters'
+            clan_text_.emplace(to_lower(lang::english_clan(clan)), v); // GiltUI asks by the English name
             clan.clear();
         }
     }
@@ -813,12 +803,8 @@ const ItemCatalogMeta& MenuCatalog::item_meta(const char* classname) {
     }
 
     // 3. Apply GiltUI curated dark-noir description override when present
-    {
-        auto ov = item_desc_overrides_.find(key);
-        if (ov != item_desc_overrides_.end() && !ov->second.empty()) {
-            meta.description = ov->second;
-        }
-    }
+    meta.game_description = meta.description;
+    if (const std::string* own = lang::item(key)) meta.description = *own;
 
     if (meta.display_name.empty()) {
         char readable[128] = {};

@@ -1,4 +1,5 @@
 #include "ui_primitives.h"
+#include "lang.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -90,6 +91,16 @@ float hash01(uint32_t a, uint32_t b) {
 // The fluid's clock: 60 steps a second.
 float vial_time(float time) { return std::floor(time * 60.0f) * (1.0f / 60.0f); }
 
+// The face that has the text's letters. Chinese characters fill their line, so next to the small letters of the
+// reading faces they would look too large; and they are never slanted.
+void use_face_for(const char* str, const char*& face, int& size_px, int& flags) {
+    const char* const wanted = face;
+    face = lang::face_for(str, face);
+    if (face == wanted || !lang::has_chinese(str)) return;
+    if (std::strstr(wanted, "Text") || std::strstr(wanted, "Cormorant")) size_px = std::max(8, static_cast<int>(std::lround(static_cast<float>(size_px) * 0.88f)));
+    flags &= ~BLSE_FONT_ITALIC;
+}
+
 // Smoothstep of x clamped to 0..1.
 float smooth01(float x) {
     x = std::clamp(x, 0.0f, 1.0f);
@@ -152,6 +163,11 @@ void UiCanvas::begin_frame(const UiViewport& vp) {
     tx_scale_ = 1.0f;
     ++frame_gen_;
     frame_updates_ = 0;
+    lang::trim_cache();
+    if (lang_gen_ != lang::generation()) { // every group of elements is drawn anew in the new language
+        lang_gen_ = lang::generation();
+        for (Group& g : groups_) g.members.clear();
+    }
 }
 
 void UiCanvas::end_frame() {
@@ -201,7 +217,9 @@ bool UiCanvas::measure_text(const char* str, int size_px, const char* face, int 
     w = 0.0f; h = 0.0f;
     if (!host_ || !str || !str[0]) return false;
     if (!BLSE_HOST_HAS(host_, hud_measure_text) || !host_->hud_measure_text) return false;
-    const int clamped_px = std::clamp(size_px, 8, 96);
+    int clamped_px = std::clamp(size_px, 8, 96);
+    str = lang::tr(str);
+    use_face_for(str, face, clamped_px, flags);
     const char* eff_face = face ? face : "";
     if (measure_cache_w_ != vp_.width || measure_cache_h_ != vp_.height) {
         invalidate_measure_cache();
@@ -613,11 +631,13 @@ void UiCanvas::text(const char* id, const char* str, float x, float y,
         }
     }
     size_px = std::clamp(size_px, 8, 96);
+    str = lang::tr(str);
+    use_face_for(str, face, size_px, flags);
     if (optical_center_ && valign == 1 && vp_.height > 0 && !arc) {
         // Offset of the letters' middle below the line box's middle, as a share of the font size, from
         // the faces' Windows metrics (tools: fontTools, usWinAscent/Descent, cap and x height).
         float k = 0.0f;
-        if (face && (std::strstr(face, "Cinzel") || std::strstr(face, "Caps"))) k = -0.036f;
+        if (face && (std::strstr(face, "Cinzel") || std::strstr(face, "Caps") || std::strstr(face, "Titles"))) k = -0.036f;
         else if (face && (std::strstr(face, "Cormorant") || std::strstr(face, "GiltUI Text"))) k = 0.085f;
         y -= k * static_cast<float>(size_px) / static_cast<float>(vp_.height);
     }
@@ -701,6 +721,8 @@ void UiCanvas::input(const char* id, float x, float y, float w, float h,
     }
     size_px = std::clamp(size_px, 8, 96);
     max_chars = std::clamp(max_chars, 1, 255);
+    hint = lang::tr(hint);
+    use_face_for(text_override && text_override[0] ? text_override : hint, face, size_px, flags);
     Hasher font_hs;
     font_hs.str(face); font_hs.val(weight); font_hs.val(flags);
     const uint64_t fh = font_hs.value();

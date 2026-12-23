@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include "mcm.h"
+#include "lang.h"
 #include "ui_kit.h"
 
 #include <algorithm>
@@ -1463,6 +1464,42 @@ bool mcm_parse_python_auto(const std::string& py_text, const std::string& module
     return true;
 }
 
+// Languages that came with other mods, or that the player added: choices of GiltUI's language setting.
+static void add_found_languages(const std::wstring& mods_dir, const std::unordered_set<std::string>& disabled, std::vector<McmMod>& mods) {
+    McmControl* setting = nullptr;
+    for (auto& m : mods)
+        for (auto& p : m.pages)
+            for (auto& c : p.controls)
+                if (ieq(m.id, "giltui") && c.kind == McmKind::Choice && ieq(c.section, "Language") && ieq(c.key, "language")) setting = &c;
+    if (!setting) return;
+    setting->choice_labels.resize(setting->choices.size());
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((mods_dir + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == L'.') continue;
+        if (disabled.count(to_lower(wide_to_utf8(fd.cFileName)))) continue;
+        const std::wstring dir = mods_dir + fd.cFileName + L"\\vdata\\giltui\\languages\\";
+        WIN32_FIND_DATAW lf{};
+        HANDLE l = FindFirstFileW((dir + L"*.txt").c_str(), &lf);
+        if (l == INVALID_HANDLE_VALUE) continue;
+        do {
+            const std::string file = to_lower(wide_to_utf8(lf.cFileName));
+            if (file.size() <= 4 || file.compare(file.size() - 4, 4, ".txt") != 0) continue;
+            const std::string code = file.substr(0, file.size() - 4);
+            bool known = false;
+            for (const auto& c : setting->choices) known = known || ieq(c, code);
+            std::string text;
+            if (known || !read_text_file(dir + lf.cFileName, text)) continue;
+            const std::string name = lang::name_in(text);
+            setting->choices.push_back(code);
+            setting->choice_labels.push_back(name.empty() ? prettify_mod_id(code) : name);
+        } while (FindNextFileW(l, &lf));
+        FindClose(l);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
                                         const std::vector<McmMod>* dynamic_mods) {
     std::vector<McmMod> mods;
@@ -1583,7 +1620,7 @@ std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
             if (loaded) mcm_resolve_control_inis(root, m);
             // If a BLSE mod with an INI/schema also ships Python scripts, check whether its scripts
             // handle live MCM reloads ("mcm.changed" subscription or on_mcm_reload/on_mcm_change).
-            if (loaded && has_py && !m.live) {
+            if (loaded && has_py) {
                 const std::wstring sc_dir = folder_path + L"blse\\scripts\\";
                 WIN32_FIND_DATAW sfd{};
                 HANDLE sh = FindFirstFileW((sc_dir + L"*.py").c_str(), &sfd);
@@ -1624,8 +1661,8 @@ std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
                         for (auto& pg : m.pages) {
                             for (auto& c : pg.controls) {
                                 if (c.kind == McmKind::Header || c.kind == McmKind::Action) continue;
-                                c.live = true;
-                                if (!py_hook.empty() && c.python_code.empty()) c.python_code = py_hook;
+                                c.live = !c.restart;
+                                if (!py_hook.empty() && c.python_code.empty() && c.python_var.empty()) c.python_code = py_hook; // python_var calls it too
                             }
                         }
                     }
@@ -1670,6 +1707,8 @@ std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+
+    add_found_languages(mods_dir, disabled_blse_mods, mods);
 
     // 2. Loose BLSE configs: <loader>\blse\config\*.ini
     const std::wstring cfg_dir = root + L"blse\\config\\";
@@ -1975,9 +2014,9 @@ void McmScreen::apply_control(McmMod& mod, McmControl& ctrl, bool is_action) {
     if (on_apply_) {
         on_apply_({&mod, &ctrl, is_action, saved});
     } else if (is_action) {
-        set_status("Executed " + ctrl.label, true);
+        set_status(lang::fill("Executed: %s", {lang::tr(ctrl.label)}), true);
     } else if (ctrl.live) {
-        set_status("Applied live: " + ctrl.label + " = " + ctrl.value, true);
+        set_status(lang::fill("Applied live: %s = %s", {lang::tr(ctrl.label), ctrl.value}), true);
     } else if (saved) {
         set_status("Saved to INI (restart game to apply)", false);
     }
@@ -2084,9 +2123,9 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
     const float body_h = kBodyBot - body_top;
     if (has_mod) {
         const auto& mod = mods_[static_cast<size_t>(selected_mod_)];
-        std::string top_title = to_upper(mod.name);
+        std::string top_title = lang::upper(lang::tr(mod.name));
         if (selected_page_ >= 0 && selected_page_ < static_cast<int>(mod.pages.size())) {
-            top_title += "   \xC2\xB7   " + to_upper(mod.pages[static_cast<size_t>(selected_page_)].name);
+            top_title += "   \xC2\xB7   " + lang::upper(lang::tr(mod.pages[static_cast<size_t>(selected_page_)].name));
         }
         const float title_cy = kFrameY + kHeadH * 0.5f;
         const float cx = kFrameX + kFrameW * 0.5f;
@@ -2313,7 +2352,7 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
                 const int ci = item.ctrl_index;
 
                 if (c.kind == McmKind::Header) {
-                    const std::string ht = to_upper(c.label);
+                    const std::string ht = lang::upper(lang::tr(c.label));
                     const int hpx = mf.font(15.0f);
                     const float hw = text_w_ref(canvas, mf, ht.c_str(), hpx, caps_face_, 700);
                     std::snprintf(id, sizeof(id), "mcm.c%d.h", ci);
@@ -2352,10 +2391,17 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
 
                 // Label on left of row
                 const size_t max_lbl = (c.kind == McmKind::Slider) ? 26u : 30u;
-                const std::string lbl = truncate_str(c.label, max_lbl);
+                std::string lbl = lang::tr(c.label);
+                int lbl_px = mf.font(17.5f);
+                if (lbl == c.label) {
+                    lbl = truncate_str(lbl, max_lbl);
+                } else { // other languages need more room: smaller letters rather than half a word
+                    const float room = c.kind == McmKind::Slider ? kSliderMinusOff - 20.0f : kColW - (c.kind == McmKind::Toggle ? 96.0f : c.kind == McmKind::Hotkey ? 146.0f : c.kind == McmKind::Action ? 164.0f : 216.0f);
+                    lbl_px = fit_px(canvas, mf, lbl.c_str(), 17.5f, text_face_, 700, room);
+                }
                 std::snprintf(id, sizeof(id), "mcm.c%d.l", ci);
                 canvas.text(id, lbl.c_str(), mf.x(cx0 + 12.0f), mf.y(mid_y),
-                            mul_alpha(hot ? kBone : kMuted, a), mf.font(17.5f), text_face_,
+                            mul_alpha(hot ? kBone : kMuted, a), lbl_px, text_face_,
                             hot ? 700 : 400, 0, 0, 1, kZMcm + 6, 0.0f, 1.0f, true, pane_clip);
 
                 const bool in_vclip = (mid_y >= kBodyTop + 10.0f && mid_y <= kBodyBot - 10.0f);
@@ -2438,7 +2484,7 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
                         }
                     }
                     if (shown.empty()) shown = "Default";
-                    shown = truncate_str(to_upper(shown), 16);
+                    shown = truncate_str(lang::upper(lang::tr(shown)), 16);
 
                     std::snprintf(id, sizeof(id), "mcm.cp%d", ci);
                     const bool lhot = (hovered_id_ == id);
@@ -2484,12 +2530,12 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
                                 mf.font(13.0f), caps_face_, 700, 0, 1, 1,
                                 kZMcm + 7, 0.0f, 1.0f, true, pane_clip);
                 } else if (c.kind == McmKind::Action) {
-                    const std::string bl = to_upper(c.button_label.empty() ? "APPLY" : c.button_label);
+                    const std::string bl = lang::upper(lang::tr(c.button_label.empty() ? std::string("APPLY") : c.button_label));
                     std::snprintf(id, sizeof(id), "mcm.ac%d", ci);
                     const bool bhot = (hovered_id_ == id) || hot;
                     const float ah = step_hot(id, bhot, dt);
                     const float bcx = cx0 + kColW - 71.0f;
-                    const int bpx = mf.font(13.5f);
+                    const int bpx = fit_px(canvas, mf, bl.c_str(), 13.5f, caps_face_, 400, 132.0f);
                     const float bw = text_w_ref(canvas, mf, bl.c_str(), bpx, caps_face_, 400);
                     canvas.box(id, mf.x(cx0 + kColW - 140.0f), mf.y(mid_y - 16.0f), mf.dw(136.0f), mf.dh(32.0f),
                                0x00000000u, 0, kZMcm + 6, 0.0f, 0, BLSE_GRADIENT_NONE, true, pane_clip);
@@ -2548,11 +2594,11 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
         const auto& ctrls = mod.pages[static_cast<size_t>(selected_page_)].controls;
         if (hovered_ctrl_ < static_cast<int>(ctrls.size())) {
             const auto& c = ctrls[static_cast<size_t>(hovered_ctrl_)];
-            foot_main = c.description.empty() ? c.label : c.description;
+            foot_main = lang::tr(c.description.empty() ? c.label : c.description);
             if (!c.section.empty() && !c.key.empty()) {
                 foot_meta = "[" + c.section + "] " + c.key;
-                if (!c.default_value.empty()) foot_meta += "   \xC2\xB7   Default: " + c.default_value;
-                foot_meta += ((c.live || mod.live) && !c.restart) ? "   \xC2\xB7   Live" : "   \xC2\xB7   Restart to apply";
+                if (!c.default_value.empty()) foot_meta += "   \xC2\xB7   " + lang::fill("Default: %s", {c.default_value});
+                foot_meta += "   \xC2\xB7   " + lang::tr(std::string((c.live || mod.live) && !c.restart ? "Live" : "Restart to apply"));
             }
         }
     }
@@ -2642,7 +2688,7 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
                         mul_alpha(kGilt, a), mf.font(13.5f), caps_face_, 700, 0, 1, 1, kZMcm + 24);
 
             // Control label
-            const std::string clbl = truncate_str(c.label, 34);
+            const std::string clbl = truncate_str(lang::tr(c.label), 34);
             canvas.text("mcm.cap.lb", clbl.c_str(), mf.x(960.0f), mf.y(cy + 80.0f),
                         mul_alpha(kBone, a), mf.font(25.0f), text_face_, 700, 0, 1, 1, kZMcm + 24);
 
@@ -2656,7 +2702,7 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
 
             // Current binding + cancel hint
             const std::string cur_k = c.value.empty() ? "None" : to_upper(c.value);
-            const std::string hint = "Current: " + cur_k + "   \xC2\xB7   ESC or click to cancel";
+            const std::string hint = lang::fill("Current: %s", {lang::tr(cur_k)}) + "   \xC2\xB7   " + lang::tr(std::string("ESC or click to cancel"));
             canvas.text("mcm.cap.ht", hint.c_str(), mf.x(960.0f), mf.y(cy + 182.0f),
                         mul_alpha(kDim, a), mf.font(12.5f), caps_face_, 400, 0, 1, 1, kZMcm + 24);
         } else {
@@ -2878,7 +2924,7 @@ bool McmScreen::on_key(const char* key) {
                     capturing_ctrl_ = -1;
                     capture_pulse_ = 0.0f;
                     apply_control(mod, c, false);
-                    set_status(c.label + " bound to " + bound, c.live || mod.live);
+                    set_status(lang::fill("%s bound to %s", {lang::tr(c.label), bound}), c.live || mod.live);
                     return true;
                 }
             }

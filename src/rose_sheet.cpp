@@ -1,4 +1,5 @@
 #include "rose_sheet.h"
+#include "lang.h"
 
 #include "rose_art.h"
 #include "ui_kit.h"
@@ -81,31 +82,23 @@ int feat_sum(const MenuSnapshot& s, int feat) {
 // "Strength 5  +  Brawl 5", and what else the game counts in (clan, clothes, effects)
 std::string feat_formula(const MenuSnapshot& s, int feat) {
     const Feat& f = kFeats[feat];
-    char a[96];
-    const StatMetaInfo& attr = kAttributeDefs[f.attribute];
-    int n;
+    auto part = [](const char* name, int value) { return lang::tr(std::string(name)) + " " + std::to_string(value); };
+    std::string out;
     if (feat == kSoak) {
-        n = std::snprintf(a, sizeof(a), "Stamina %d  +  Armor %d", s.attributes[kStamina], s.armor_rating);
-        if (s.disciplines[5] > 0) n = std::snprintf(a, sizeof(a), "Stamina %d + Armor %d + Fortitude %d", s.attributes[kStamina], s.armor_rating, s.disciplines[5]);
+        const bool tough = s.disciplines[5] > 0;
+        out = part("Stamina", s.attributes[kStamina]) + (tough ? " + " : "  +  ") + part("Armor", s.armor_rating);
+        if (tough) out += " + " + part("Fortitude", s.disciplines[5]);
     } else {
-        const StatMetaInfo& abil = kAbilityDefs[f.ability];
-        n = std::snprintf(a, sizeof(a), "%s %d  +  %s %d", attr.display_name, s.attributes[f.attribute], abil.display_name, s.abilities[f.ability]);
+        out = part(kAttributeDefs[f.attribute].display_name, s.attributes[f.attribute]) + "  +  " +
+              part(kAbilityDefs[f.ability].display_name, s.abilities[f.ability]);
     }
-    std::string out(a, static_cast<size_t>(std::clamp<int>(n, 0, static_cast<int>(sizeof(a)) - 1)));
     const int more = RoseSheet::feat_value(s, feat) - feat_sum(s, feat);
-    if (more != 0) {
-        std::snprintf(a, sizeof(a), "  %s  %d", more > 0 ? "+" : "\xE2\x88\x92", std::abs(more));
-        out += a;
-        out += more > 0 ? " bonus" : " penalty";
-    }
+    if (more != 0) out += (more > 0 ? "  +  " : "  \xE2\x88\x92  ") + lang::tr(std::to_string(std::abs(more)) + (more > 0 ? " bonus" : " penalty"));
     return out;
 }
 
 std::string capitals(const char* s) {
-    std::string out = s;
-    for (char& c : out)
-        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
-    return out;
+    return lang::upper(lang::tr(std::string(s)));
 }
 
 // The smoke: six moments of a loop, two in a row. A layer shows a part of a moment over the whole

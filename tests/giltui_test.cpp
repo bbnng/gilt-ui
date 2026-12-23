@@ -1,4 +1,5 @@
 #include "head_bob.h"
+#include "lang.h"
 #include "rose_art.h"
 #include "dialog_box.h"
 #include "console_screen.h"
@@ -19,6 +20,14 @@
 #include "weapon_icons.h"
 #include "world_state.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#pragma comment(lib, "gdi32.lib")
+
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -36,6 +45,8 @@
 namespace {
 
 int g_failures = 0;
+// "giltui_test.exe --lang german": previews of every screen in that language, measured with the real fonts.
+std::string g_preview_lang;
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
@@ -168,9 +179,47 @@ int BLSE_CALL mock_hud_image_size(void*, const char* path, int* w, int* h) {
     if (std::strstr(path, "disciplines/")) { if (w) *w = 256; if (h) *h = 256; return 1; }
     return 0;
 }
-int BLSE_CALL mock_hud_measure_text(void* ctx, const char* txt, int sz, const char* face, int, int, float max_w, float ls, float* w, float* h) {
+// What the game would measure: GDI, with the mod's fonts, and lines broken the way BLSE breaks them.
+void real_measure(const char* txt, int sz, const char* face, int weight, int flags, float max_w, float ls, float* w, float* h) {
+    static HDC dc = nullptr;
+    if (!dc) {
+        dc = CreateCompatibleDC(nullptr);
+        for (const char* dir : {"mod/giltui/fonts", "mod/giltui/fonts/chinese"})
+            for (const auto& e : std::filesystem::directory_iterator(dir))
+                if (e.path().extension() == ".ttf") AddFontResourceExW(e.path().wstring().c_str(), FR_PRIVATE, nullptr);
+    }
+    static std::map<std::string, HFONT> fonts;
+    HFONT& font = fonts[std::string(face ? face : "Cinzel") + "|" + std::to_string(sz) + "|" + std::to_string(weight) + "|" + std::to_string(flags)];
+    if (!font) font = CreateFontW(sz * 4, 0, 0, 0, weight, flags & 1, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  ANTIALIASED_QUALITY, DEFAULT_PITCH, std::filesystem::u8path(face ? face : "Cinzel").wstring().c_str());
+    SelectObject(dc, font);
+    const std::wstring t = std::filesystem::u8path(txt).wstring();
+    const auto wide = [](wchar_t c) { return c >= 0x3000; };
+    float widest = 0.0f, line = 0.0f, word = 0.0f;
+    int lines = 1;
+    for (size_t i = 0; i <= t.size(); ++i) {
+        const wchar_t c = i < t.size() ? t[i] : L'\n';
+        SIZE z{};
+        if (c != L'\n') GetTextExtentPoint32W(dc, &c, 1, &z);
+        const float cw = static_cast<float>(z.cx) / 4.0f / 1920.0f;
+        if (c == L'\n' || c == L' ' || wide(c)) {
+            if (wide(c)) word += cw;
+            if (max_w > 0.001f && line > 0.0f && line + word > max_w) { widest = std::max(widest, line); line = 0.0f; ++lines; }
+            line += word + (c == L' ' ? cw : 0.0f);
+            word = 0.0f;
+            widest = std::max(widest, c == L' ' ? line - cw : line);
+            if (c == L'\n' && i < t.size()) { line = 0.0f; ++lines; }
+        } else {
+            word += cw;
+        }
+    }
+    if (w) *w = max_w > 0.001f ? std::min(widest, max_w) : widest;
+    if (h) *h = static_cast<float>(lines) * static_cast<float>(sz) * (ls > 0.1f ? ls : 1.0f) / 1080.0f;
+}
+int BLSE_CALL mock_hud_measure_text(void* ctx, const char* txt, int sz, const char* face, int weight, int flags, float max_w, float ls, float* w, float* h) {
     if (ctx) ++ms(ctx)->measure_calls;
     if (!txt) return 0;
+    if (!g_preview_lang.empty()) { real_measure(txt, sz, face, weight, flags, max_w, ls, w, h); return 1; }
     const bool is_display = (face && std::strstr(face, "Cinzel") != nullptr);
     // Average advance per pixel of line box (GDI sizes are line boxes, ~1.36 em): Cinzel ~0.55,
     // GiltUI Caps (tracked Cinzel) ~0.60, Cormorant / GiltUI Text ~0.31.
@@ -346,7 +395,9 @@ std::string json_esc(const std::string& s) {
 }
 
 void dump_elements_json(const MockHostState& m, const char* filename) {
-    std::ofstream f(filename, std::ios::out | std::ios::trunc);
+    std::string file = filename;
+    if (!g_preview_lang.empty()) file.replace(0, std::strlen("build/preview_"), "build/lang/" + g_preview_lang + "/");
+    std::ofstream f(file, std::ios::out | std::ios::trunc);
     if (!f) return;
     f << "[\n";
     bool first = true;
@@ -394,6 +445,18 @@ void dump_elements_json(const MockHostState& m, const char* filename) {
         f << "}";
     }
     f << "\n]\n";
+}
+
+// A screen that is only looked at in another language.
+void dump_in_language(const MockHostState& m, const std::string& name) {
+    if (!g_preview_lang.empty()) dump_elements_json(m, ("build/preview_" + name + ".json").c_str());
+}
+
+std::string language_file(const std::string& name) {
+    std::ifstream f("mod/giltui/vdata/giltui/languages/" + name + ".txt", std::ios::binary);
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
 }
 
 // Head bob: still when standing, held while paused, in step with the speed, and never far.
@@ -2593,6 +2656,11 @@ void test_audit_regressions() {
             mcm.open_with_mods({one});
             canvas.begin_frame(vp); mcm.draw(canvas, 0.016f, 0.5f, 0.5f, false); canvas.end_frame();
             CHECK(mcm.on_hud_click("mcm.m0", "MOUSE1", 0.2f, 0.2f));
+            if (!g_preview_lang.empty()) {
+                mcm.on_hud_hover("mcm.r2");
+                for (int i = 0; i < 10; ++i) { canvas.begin_frame(vp); mcm.draw(canvas, 0.016f, 0.5f, 0.5f, false); canvas.end_frame(); }
+                dump_in_language(mock, "mcm_" + std::to_string(p));
+            }
             for (size_t c = 0; c < one.pages[0].controls.size(); ++c) {
                 const std::string& want = one.pages[0].controls[c].description;
                 if (want.empty()) continue;
@@ -3009,6 +3077,7 @@ void test_audit_regressions() {
 
         // 4. Short quest objectives: curated lookup, override priority, and smart fallback condenser
         giltui::MenuCatalog ocat;
+        if (g_preview_lang.empty()) giltui::lang::load_texts("english", language_file("english"), "");
         CHECK(ocat.short_quest_objective("Strauss", 1, "Long riddle paragraph...") ==
               "Find Regent Strauss in Downtown Los Angeles");
         CHECK(ocat.short_quest_objective("ASTROLITE", 1, "") ==
@@ -3117,6 +3186,7 @@ void test_audit_regressions() {
             canvas.end_frame();
             check_all_elements_in_bounds(mock, r.tag);
             CHECK(mock.elements.size() < 400);
+            if (r.h == 1080 && r.w == 1920) dump_in_language(mock, "barter_buy");
         }
 
         // Verify Buy tab labels, money, and live delta preview
@@ -3194,6 +3264,7 @@ void test_audit_regressions() {
             canvas.end_frame();
             check_all_elements_in_bounds(mock, r.tag);
             CHECK(mock.elements.size() < 200);
+            if (r.h == 1080 && r.w == 1920) dump_in_language(mock, "quickloot");
         }
         CHECK(mock.elements.count("ql.ttl") == 1 && mock.elements["ql.ttl"].text == "Safe");
         CHECK(mock.elements.count("ql.rnm0") == 1 && mock.elements["ql.rnm0"].text == "Fancy Watch");
@@ -3389,10 +3460,11 @@ void test_audit_regressions() {
         // Curated item description override replaces vanilla prose cleanly
         {
             giltui::MenuCatalog ov_cat;
-            ov_cat.parse_item_descriptions(
-                "\"ItemDescriptions\"\n{\n\t\"item_a_lt_cloth\" \"Everyday streetwear cut for the night.\"\n}\n");
+            if (g_preview_lang.empty()) giltui::lang::load_texts("english", "Items\n{\n\t\"item_a_lt_cloth\" \"Everyday streetwear cut for the night.\"\n}\n", "");
+            ov_cat.refresh_texts();
             const auto& lt = ov_cat.item_meta("item_a_lt_cloth");
             CHECK(lt.description == "Everyday streetwear cut for the night.");
+            if (g_preview_lang.empty()) giltui::lang::load_texts("english", language_file("english"), "");
         }
         CHECK(mock.elements.count("hud.qb.cp") == 1);
         CHECK(mock.elements["hud.qb.cp"].text.find("OBJECTIVE") == std::string::npos);
@@ -4289,6 +4361,7 @@ void test_layout_editor_and_config() {
     canvas.begin_frame(vp);
     ed.draw(canvas, 0.016f, 0.5f, 0.5f, false);
     canvas.end_frame();
+    dump_in_language(mock, "editor");
     CHECK(mock.elements.count("le.tb.bg") == 1);
     CHECK(mock.elements.count("le.box.0") == 1); // Vitals handle
     CHECK(mock.elements.count("le.rsz.0") == 1); // Vitals resize grip
@@ -5220,7 +5293,198 @@ void test_kept_groups() {
 
 } // namespace
 
-int main() {
+// Texts in other languages: what is found, what stays, and that every file fits the others.
+void test_languages() {
+    namespace lang = giltui::lang;
+    const char kTexts[] =
+        "// a comment \"Quest\" \"wrong\"\r\n"
+        "Language\r\n{\r\n\t\"name\" \"Deutsch\"\r\n}\r\n"
+        "Interface\r\n{\r\n"
+        "\t\"Quest\"  \"Auftrag\"\r\n"
+        "\t\"Raise to %d: %d XP\"  \"Auf %d steigern: %d EP\"\r\n"
+        "\t\"Preset %d\"  \"Vorlage %d\"\r\n"
+        "\t\"Sold %s (%s)\"  \"Verkauft: %s (%s)\"\r\n"
+        "\t\"SWAT\"  \"Spezialeinheit\"\r\n"
+        "\t\"Close\"  \"Schlie\xC3\x9F" "en\"\r\n"
+        "\t\"Said\"  \"Er sagte \\\"Ja\\\"\"\r\n"
+        "\t\"%d left\"  \"zu wenig\"\r\n"
+        "\t\"Untranslated\"  \"\"\r\n"
+        "}\r\n"
+        "Objectives\r\n{\r\n\t\"Surf | 2\"  \"Finde ihn\"\r\n}\r\n"
+        "Items { \"item_g_stake\" \"Ein Pflock\" }\r\n";
+    const char kEnglish[] = "Interface\n{\n\"Quest\" \"Quest\"\n\"Loot\" \"Plunder\"\n}\nObjectives\n{\n\"surf|2\" \"Find him\"\n\"surf | 3\" \"Leave\"\n}\n";
+    lang::load_texts("german", kEnglish, kTexts);
+    const auto tr = [](const char* t) { return lang::tr(std::string(t)); };
+    CHECK(tr("Quest") == "Auftrag" && tr("QUEST") == "AUFTRAG" && tr("quest") == "Auftrag");
+    CHECK(tr("Raise to 3: 12 XP") == "Auf 3 steigern: 12 EP");
+    CHECK(tr("RAISE TO 3:  12 XP") == "AUF 3 STEIGERN: 12 EP");
+    CHECK(tr("Preset 2") == "Vorlage 2" && tr("PRESET 2") == "VORLAGE 2");
+    CHECK(tr("Quest  \xC2\xB7  Nobody  \xC2\xB7  Preset 1") == "Auftrag  \xC2\xB7  Nobody  \xC2\xB7  Vorlage 1");
+    CHECK(tr("SWAT") == "Spezialeinheit"); // the key's own capitals
+    CHECK(tr("CLOSE") == "SCHLIESSEN" && tr("Close") == "Schlie\xC3\x9F" "en");
+    CHECK(tr("Said") == "Er sagte \"Ja\"");
+    CHECK(tr("5 left") == "5 left"); // a translation without its number is not used
+    CHECK(tr("Untranslated") == "Untranslated" && tr("Nobody knows") == "Nobody knows" && tr("") == "");
+    CHECK(tr("Loot") == "Plunder"); // from the English file
+    CHECK(lang::fill("Sold %s (%s)", {"A %s knife", "$5"}) == "Verkauft: A %s knife ($5)");
+    CHECK(lang::fill("Not in the file: %s", {"x"}) == "Not in the file: x");
+    CHECK(lang::objective("SURF", 2) && *lang::objective("SURF", 2) == "Finde ihn");
+    CHECK(lang::objective("surf", 3) && *lang::objective("surf", 3) == "Leave" && !lang::objective("surf", 4));
+    CHECK(lang::item("ITEM_G_STAKE") && *lang::item("ITEM_G_STAKE") == "Ein Pflock" && !lang::item("item_x"));
+    CHECK(lang::name_in(kTexts) == "Deutsch" && lang::name_in("nothing").empty());
+    const uint32_t before = lang::generation();
+    lang::load_texts("german", kEnglish, kTexts, false);
+    CHECK(lang::generation() != before && !lang::objective("surf", 3)); // a translated game's own text beats English
+
+    // Capitals and spaced letters
+    CHECK(lang::upper("Gr\xC3\xBC\xC3\x9F" "e") == "GR\xC3\x9CSSE" && lang::tracked("Quest") == "A U F T R A G");
+    CHECK(lang::tracked("\xC3\x84r ab") == "\xC3\x84 R  A B");
+    CHECK(lang::lower("\xD0\x9A\xD0\x9E\xD0\xA2") == "\xD0\xBA\xD0\xBE\xD1\x82");
+    lang::load_texts("turkish", "", "Interface\n{\n\"Quit\" \"\xC3\x87\xC4\xB1k\xC4\xB1\xC5\x9F i\xC3\xA7in\"\n}\n");
+    CHECK(tr("QUIT") == "\xC3\x87IKI\xC5\x9E \xC4\xB0\xC3\x87\xC4\xB0N"); // the small letters i with and without a dot
+    lang::load_texts("chinese", "", "Interface\n{\n\"Quest\" \"\xE4\xBB\xBB\xE5\x8A\xA1\"\n}\n");
+    CHECK(lang::tracked("Quest") == "\xE4\xBB\xBB\xE5\x8A\xA1");
+    CHECK(std::string(lang::face_for(tr("Quest").c_str(), "Cinzel")) == "GiltUI Han");
+    lang::set_chinese_font_loader([]() { return false; });
+    CHECK(std::string(lang::face_for(tr("Quest").c_str(), "Cinzel")) == "Microsoft YaHei");
+    lang::set_chinese_font_loader(nullptr);
+    CHECK(std::string(lang::face_for("\xD0\x9A", "Cinzel")) == "GiltUI Titles" && std::string(lang::face_for("\xD0\x9A", "GiltUI Madness")) == "GiltUI Text");
+    CHECK(std::string(lang::face_for("Quest \xE2\x80\x94", "Cinzel")) == "Cinzel");
+
+    // Cut-off characters and bytes that are no UTF-8
+    CHECK(lang::cut("a\xC3\xBC", 2) == "a" && lang::cut("abc", 2) == "ab" && lang::cut("ab", 5) == "ab");
+    CHECK(lang::from_game("Gr\xC3\xBC\xC3") == "Gr\xC3\xBC" && lang::from_game("M\xFCnze") == "M\xC3\xBCnze");
+
+    // The game's language, from its texts
+    CHECK(lang::detect("You have to find the man and bring him to the Prince of the city") == "english");
+    CHECK(lang::detect("Du musst den Mann finden und zu dem Prinzen der Stadt bringen, die ist nicht weit") == "german");
+    CHECK(lang::detect("\xCD\xE0\xE9\xE4\xE8\xF2\xE5 \xF7\xE5\xEB\xEE\xE2\xE5\xEA\xE0") == "russian");
+    CHECK(lang::detect("\xD5\xD2\xB5\xBD\xC4\xC7\xB8\xF6\xC8\xCB") == "chinese"); // code page 936
+    CHECK(lang::detect("\xE6\x89\xBE\xE5\x88\xB0\xE4\xBA\xBA") == "chinese" && lang::detect("") == "english");
+
+    // What a translated game calls things
+    lang::read_game_names(
+        "ClanStrs // the clans\n{\n\"Name0\" \"-\"\n\"Name1\" \"Br\xC3\xBCjah \"\n\"Name2\" \"Gangrel\"\n}\n"
+        "Infobar_Strings\n{\n\"Name27\" \"Verdunkelung aktiv\"\n\"Name3\" \"Inventar voll\"\n}\n",
+        "\"Name\" \"Geschwindigkeit\"\n\"InternalName\" \"celerity\"\n");
+    CHECK(lang::english_clan("BR\xC3\x9CJAH") == "Brujah" && lang::english_clan("Tremere ") == "Tremere");
+    CHECK(lang::game_stat("Celerity") == "Geschwindigkeit" && lang::game_stat("strength").empty());
+    CHECK(lang::notice_kind("Verdunkelung aktiv: 5") == 1 && lang::notice_kind("INVENTAR VOLL!") == 2 && lang::notice_kind("Hallo") == 0);
+    lang::read_game_names("", "");
+
+    // Every language file has every text, with its numbers and names
+    const std::string english = language_file("english");
+    const auto keys = [](const std::string& text) {
+        std::map<std::string, std::string> out;
+        std::istringstream in(text);
+        std::string row;
+        while (std::getline(in, row)) {
+            const size_t a = row.find('"');
+            if (a != 1 || row[0] != '\t') continue;
+            size_t b = a + 1;
+            while (b < row.size() && (row[b] != '"' || row[b - 1] == '\\')) ++b;
+            const size_t c = row.find('"', b + 1), d = row.rfind('"');
+            if (c == std::string::npos || d <= c) { out["? " + row] = ""; continue; }
+            out[row.substr(a + 1, b - a - 1)] = row.substr(c + 1, d - c - 1);
+        }
+        return out;
+    };
+    const auto count = [](const std::string& t, const char* what) { int n = 0; for (size_t i = 0; (i = t.find(what, i)) != std::string::npos; i += 2) ++n; return n; };
+    const auto want = keys(english);
+    CHECK(want.size() > 1000);
+    for (const char* name : {"german", "russian", "chinese", "turkish"}) {
+        const std::string text = language_file(name);
+        const auto have = keys(text);
+        CHECK(have.size() == want.size() && !lang::name_in(text).empty());
+        CHECK(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) > 0);
+        for (const auto& kv : want) {
+            const auto it = have.find(kv.first);
+            const bool ok = it != have.end() && !it->second.empty() && count(kv.first, "%d") == count(it->second, "%d") && count(kv.first, "%s") == count(it->second, "%s");
+            if (!ok) std::fprintf(stderr, "%s.txt: %s\n", name, kv.first.c_str());
+            CHECK(ok);
+        }
+    }
+    lang::load_texts("english", english, "");
+    CHECK(lang::tr("Quest") == std::string("Quest"));
+}
+
+// What the settings menu finds in mod folders: added languages, and scripts that want to hear of changes.
+void test_mcm_mod_folders() {
+    namespace fs = std::filesystem;
+    const fs::path root = "build/mcm_folders";
+    fs::remove_all(root);
+    const auto write = [&](const char* rel, const std::string& text) {
+        const fs::path p = root / rel;
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary) << text;
+    };
+    std::string own;
+    CHECK(giltui::mcm_read_text_file(L"mod\\giltui\\mcm.json", own));
+    write("blse/mods/giltui/mcm.json", own);
+    write("blse/mods/giltui/vdata/giltui/languages/german.txt", language_file("german"));
+    write("blse/mods/more/vdata/giltui/languages/french.txt", "Language\n{\n\t\"name\"  \"Fran\xC3\xA7" "ais\"\n}\n");
+    write("blse/mods/more/vdata/giltui/languages/german.txt", "Language { \"name\" \"Other\" }\n");
+    write("blse/mods/off/vdata/giltui/languages/klingon.txt", "");
+    write("blse/mods/loadorder.txt", "giltui\n-off\n");
+    write("blse/mods/runner/mcm.json",
+          "{ \"name\": \"Runner\", \"live\": true, \"ini\": \"runner.ini\", \"pages\": [ { \"name\": \"General\", \"controls\": ["
+          "{ \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"a\" }, { \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"b\", \"python_var\": \"runner.B\" },"
+          "{ \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"c\", \"live\": false } ] } ] }");
+    write("blse/mods/runner/runner.ini", "[Main]\na = 0\n");
+    write("blse/mods/runner/blse/scripts/runner.py", "def on_mcm_change(key, value):\n    pass\n");
+    const auto mods = giltui::mcm_scan_loader_dir(root.wstring(), nullptr);
+    int found = 0;
+    for (const auto& m : mods) {
+        if (m.id == "giltui") {
+            for (const auto& p : m.pages) for (const auto& c : p.controls) {
+                if (c.key != "language") continue;
+                ++found;
+                CHECK(c.choices.size() == 7 && c.choice_labels.size() == 7 && c.choices.back() == "french" && c.choice_labels.back() == "Fran\xC3\xA7" "ais");
+                CHECK(c.value == "auto");
+            }
+        } else if (m.id == "runner") {
+            ++found;
+            const auto& c = m.pages.at(0).controls;
+            CHECK(c.size() == 3 && c[0].value == "0" && c[0].live && c[0].python_code.find("on_mcm_change('{key}', {py_value})") != std::string::npos);
+            CHECK(c[1].python_code.empty() && c[1].live); // its python_var calls the function already
+            CHECK(!c[2].live);
+        }
+    }
+    CHECK(found == 2);
+    fs::remove_all(root);
+
+    // The example in the README is a page as described there.
+    std::string readme;
+    if (!giltui::mcm_read_text_file(L"README.md", readme) && !giltui::mcm_read_text_file(L"../Clean/README.md", readme)) return;
+    const size_t from = readme.find("```json"), to = readme.find("```", from + 7);
+    CHECK(from != std::string::npos && to != std::string::npos);
+    giltui::McmMod m;
+    m.id = "night_runner";
+    CHECK(giltui::mcm_parse_schema_json(readme.substr(from + 7, to - from - 7), "[Main]\nenabled = 0\nspeed = 2.5\n", m));
+    CHECK(m.name == "Night Runner" && m.pages.size() == 1 && m.pages[0].controls.size() == 6);
+    const auto& c = m.pages[0].controls;
+    using K = giltui::McmKind;
+    CHECK(c[0].kind == K::Header && c[1].kind == K::Toggle && c[2].kind == K::Slider && c[3].kind == K::Choice && c[4].kind == K::Hotkey && c[5].kind == K::Action);
+    CHECK(c[1].value == "0" && c[2].value == "2.5" && c[2].decimals == 1 && c[3].value == "night" && c[3].choice_labels.size() == 2);
+    CHECK(c[4].value == "SHIFT" && c[5].button_label == "RELOAD" && c[5].command == "night_runner_reload" && !c[1].live);
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::strcmp(argv[1], "--lang") == 0) {
+        g_preview_lang = argv[2];
+        std::filesystem::create_directories("build/lang/" + g_preview_lang);
+        giltui::lang::load_texts(g_preview_lang, language_file("english"), language_file(g_preview_lang));
+        test_hud_states_and_dump_previews();
+        test_menu_suite_and_dump_previews();
+        test_dialog_box_and_dump_previews();
+        test_front_end_and_dump_previews();
+        test_creation_and_dump_previews();
+        test_audit_regressions();
+        test_layout_editor_and_config();
+        return 0; // the checks are about English
+    }
+    test_languages();
+    test_mcm_mod_folders();
     test_head_bob();
     test_theme_and_icons();
     test_parsers_and_split();

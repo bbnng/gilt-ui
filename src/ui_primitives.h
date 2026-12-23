@@ -324,6 +324,7 @@ private:
     void sync_common_props(ElementEntry& e, const char* id, int z, bool in_menus, const ClipRect* clip);
 
     const BLSE_HostAPI* host_ = nullptr;
+    uint32_t lang_gen_ = 0;
     bool optical_center_ = false;
     bool force_in_menus_ = false;
     bool tx_active_ = false;

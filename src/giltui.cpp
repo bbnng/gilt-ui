@@ -14,6 +14,7 @@
 #include "head_bob.h"
 #include "hud_screen.h"
 #include "item_atlas.h"
+#include "lang.h"
 #include "layout_config.h"
 #include "layout_editor.h"
 #include "mcm.h"
@@ -236,6 +237,8 @@ struct GiltUiState {
     bool enabled = true;
     bool menu_enabled = true;
     bool show_item_descriptions = true;
+    std::string language = "auto"; // [Language] language: a file in vdata/giltui/languages
+    int language_wait = 29;        // frames since the last try to read the game's files
     bool hide_vanilla_hud = true;
     int applied_hud_mask = 0;
     bool dialog_open = false;
@@ -382,23 +385,39 @@ void handle_screen_quest_event(const char* qt, int st_id) {
     g.hud.push_quest_banner(kind, display_title, objective, reward_text);
 }
 
+// <mod> of <mod>\blse\plugins\giltui.dll, without a backslash at the end.
+std::wstring mod_dir() {
+    wchar_t dll_path[MAX_PATH] = {};
+    const DWORD n = g_hmodule ? GetModuleFileNameW(g_hmodule, dll_path, MAX_PATH) : 0;
+    if (n == 0 || n >= MAX_PATH) return {};
+    std::wstring dir(dll_path, n);
+    for (int up = 0; up < 3; ++up) {
+        const size_t slash = dir.find_last_of(L"\\/");
+        if (slash == std::wstring::npos) return {};
+        dir.resize(slash);
+    }
+    return dir;
+}
+
 // Registers bundled OFL .ttf fonts privately for this process (FR_PRIVATE)
 // so GDI CreateFontW inside BLSE's glyph atlas resolves Cinzel & Cormorant Garamond.
+bool load_chinese_font() {
+    const std::wstring dir = mod_dir();
+    if (dir.empty()) return false;
+    const std::wstring file = dir + L"\\fonts\\chinese\\GiltUIHan-Regular.ttf";
+    const bool ok = AddFontResourceExW(file.c_str(), FR_PRIVATE, nullptr) > 0;
+    if (ok) g.registered_fonts.push_back(file);
+    if (g.host && g.host->log) g.host->log(ok ? "GiltUI fonts: Chinese font loaded" : "GiltUI fonts: fonts\\chinese\\GiltUIHan-Regular.ttf is missing; Windows' own is used");
+    return ok;
+}
+
 void load_bundled_fonts() {
     if (g.fonts_loaded || !g_hmodule) return;
     g.fonts_loaded = true;
 
-    wchar_t dll_path[MAX_PATH] = {};
-    DWORD n = GetModuleFileNameW(g_hmodule, dll_path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return;
-
-    // Walk up from <mod>\blse\plugins\giltui.dll -> <mod>\fonts\*.ttf
-    std::wstring dir(dll_path, n);
-    for (int up = 0; up < 3; ++up) {
-        size_t slash = dir.find_last_of(L"\\/");
-        if (slash == std::wstring::npos) return;
-        dir.resize(slash);
-    }
+    const std::wstring dir = mod_dir();
+    if (dir.empty()) return;
+    giltui::lang::set_chinese_font_loader(load_chinese_font);
     std::wstring font_dir = dir + L"\\fonts\\";
     std::wstring pattern = font_dir + L"*.ttf";
 
@@ -731,6 +750,17 @@ void read_selection_state(giltui::HudSnapshot& snap) {
     }
 }
 
+// The texts in the player's language. Early on the game's files can't be read yet: tried again later.
+void load_language() {
+    if (!g.host || !g.bridge.is_screen_active()) return;
+    if (giltui::lang::load(g.host, g.language)) g.menu.catalog().refresh_texts();
+}
+void load_language_once() {
+    if (giltui::lang::ready() || ++g.language_wait < 30) return;
+    g.language_wait = 0;
+    load_language();
+}
+
 void load_settings() {
     if (!g.host || !BLSE_HOST_HAS(g.host, ini_get) || !g.host->ini_get) return;
     char buf[32] = {};
@@ -932,6 +962,14 @@ void load_settings() {
     } else if (g.bridge.is_screen_active() && BLSE_HOST_HAS(g.host, ini_set) && g.host->ini_set) {
         g.host->ini_set(g.host->context, GILTUI_NAME, "Console", "enabled", "1");
     }
+    if (g.host->ini_get(g.host->context, GILTUI_NAME, "Language", "language", buf, sizeof(buf), nullptr)) {
+        g.language = buf;
+    } else {
+        g.language = "auto";
+        if (g.bridge.is_screen_active() && BLSE_HOST_HAS(g.host, ini_set) && g.host->ini_set)
+            g.host->ini_set(g.host->context, GILTUI_NAME, "Language", "language", "auto");
+    }
+    load_language();
     g.layout_cfg.load_from_host_ini(g.host, GILTUI_NAME);
     sync_pause_music();
 }
@@ -1465,7 +1503,7 @@ void apply_mcm_event(const giltui::McmApplyEvent& ev) {
             g.layout_cfg.active_preset = target;
             const bool ok = giltui::layout_save_preset(detect_loader_dir(), target, g.layout_cfg);
             g.layout_cfg.save_to_host_ini(g.host, GILTUI_NAME);
-            g.mcm.set_status(ok ? ("Saved layout preset \"" + target + "\"") : "Saved active layout to giltui.ini", true);
+            g.mcm.set_status(ok ? giltui::lang::fill("Saved layout preset \"%s\"", {giltui::lang::tr(target)}) : std::string("Saved active layout to giltui.ini"), true);
             return;
         }
         if (ctrl.command == "giltui_layout_reset") {
@@ -1481,8 +1519,8 @@ void apply_mcm_event(const giltui::McmApplyEvent& ev) {
         const bool loaded = giltui::layout_load_preset(detect_loader_dir(), chosen, g.layout_cfg);
         if (!loaded) g.layout_cfg.active_preset = chosen;
         g.layout_cfg.save_to_host_ini(g.host, GILTUI_NAME);
-        g.mcm.set_status(loaded ? ("Loaded layout preset \"" + chosen + "\"")
-                                : ("Selected preset \"" + chosen + "\" (click Save Preset to store current layout)"), true);
+        g.mcm.set_status(loaded ? giltui::lang::fill("Loaded layout preset \"%s\"", {giltui::lang::tr(chosen)})
+                                : giltui::lang::fill("Selected preset \"%s\" (click Save Preset to store current layout)", {giltui::lang::tr(chosen)}), true);
         return;
     }
     if (_stricmp(mod.id.c_str(), GILTUI_NAME) == 0 && !ev.is_action) {
@@ -1585,13 +1623,13 @@ void apply_mcm_event(const giltui::McmApplyEvent& ev) {
     }
 
     if (ev.is_action) {
-        g.mcm.set_status("Executed: " + ctrl.label, true);
+        g.mcm.set_status(giltui::lang::fill("Executed: %s", {giltui::lang::tr(ctrl.label)}), true);
     } else if (ctrl.live || ran_cmd || ran_py || (_stricmp(mod.id.c_str(), GILTUI_NAME) == 0 && !ctrl.restart)) {
-        g.mcm.set_status("Applied live: " + ctrl.label + " = " + ctrl.value, true);
+        g.mcm.set_status(giltui::lang::fill("Applied live: %s = %s", {giltui::lang::tr(ctrl.label), ctrl.value}), true);
     } else if (ev.saved_ini) {
-        g.mcm.set_status("Saved " + ctrl.label + " = " + ctrl.value + " (restart game to apply)", false);
+        g.mcm.set_status(giltui::lang::fill("Saved %s = %s (restart game to apply)", {giltui::lang::tr(ctrl.label), ctrl.value}), false);
     } else {
-        g.mcm.set_status("Could not write INI for " + mod.name, false);
+        g.mcm.set_status(giltui::lang::fill("Could not write INI for %s", {mod.name}), false);
     }
 }
 
@@ -2106,7 +2144,7 @@ size_t cc_read_sheet(giltui::CreationView& v, const giltui::UiViewport& vp) {
                 v.pool_abil[1 + (leaf[9] - '0')] = giltui::creation_pool_from_heading(r.text);
             else if (r.cls == "VHOLabel") {
                 for (int d = 0; d < 11; ++d)
-                    if (leaf == giltui::kDisciplineNames[d]) v.disciplines.push_back(r.text.empty() ? giltui::kDisciplineLabels[d] : r.text);
+                    if (leaf == giltui::kDisciplineNames[d]) v.disciplines.push_back(giltui::kDisciplineLabels[d]); // not r.text: a translated game's names are not known here
             }
         }
     }
@@ -2120,8 +2158,7 @@ size_t cc_read_sheet(giltui::CreationView& v, const giltui::UiViewport& vp) {
         {"Ventrue", {"Dominate", "Fortitude", "Presence"}},
     };
     if (!combos.empty()) {
-        std::string clan = combos[0].text;
-        while (!clan.empty() && clan.back() == ' ') clan.pop_back();
+        const std::string clan = giltui::lang::english_clan(combos[0].text);
         for (const auto& c : kClanDisciplines)
             if (_stricmp(clan.c_str(), c.clan) == 0) v.disciplines.assign(c.d, c.d + 3);
     }
@@ -2806,6 +2843,7 @@ void sync_head_bob(bool on) {
 void sync_mouse_move();
 void BLSE_CALL on_ui_frame(const char*, const void* payload, size_t size, void*) {
     if (!g.bridge.is_screen_active()) return;
+    load_language_once();
     sync_mouse_move();
     sync_head_bob(g.head_bob_on && g.enabled);
     if (!g.pictures_prepared) {
@@ -3506,9 +3544,9 @@ void verify_fonts_once() {
     bool cinzel_ok = (w_cinz > 0.0f && std::fabs(w_cinz - w_tah) > 0.0005f);
 
     float w_corm = 0.0f, h_corm = 0.0f;
-    g.canvas.measure_text("Santa Monica", 24, giltui::theme::kFontDetailPrimary, 400, BLSE_FONT_ITALIC, w_corm, h_corm);
+    g.canvas.measure_text("Santa Monica 19", 24, giltui::theme::kFontDetailPrimary, 400, BLSE_FONT_ITALIC, w_corm, h_corm);
     float w_tah2 = 0.0f, h_tah2 = 0.0f;
-    g.canvas.measure_text("Santa Monica", 24, "Tahoma", 400, BLSE_FONT_ITALIC, w_tah2, h_tah2);
+    g.canvas.measure_text("Santa Monica 19", 24, "Tahoma", 400, BLSE_FONT_ITALIC, w_tah2, h_tah2);
     bool corm_ok = (w_corm > 0.0f && std::fabs(w_corm - w_tah2) > 0.0005f);
 
     const char* fdisp = cinzel_ok ? giltui::theme::kFontDisplayPrimary : giltui::theme::kFontDisplayFallback;
@@ -3561,6 +3599,7 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
     }
 
     if (!g.bridge.is_screen_active()) return;
+    load_language_once();
     sync_mouse_move();
     g.suppress_next_key_down = false;
 
@@ -3960,8 +3999,10 @@ void BLSE_CALL on_game_frame(const char*, const void*, size_t, void*) {
                             pkv.accent_crimson = crimson;
                             if (check_read) pkv.is_read = (g.read_world_notes.count(note_key) != 0);
                         };
+                        // The item of that name is another word in most languages.
+                        const std::string pick = giltui::lang::tr(std::string("Lockpick (action)"));
                         if (ls.use_icon == 18 || ls.use_icon == 40 || ls.use_icon == 41 || ls.use_icon == 46) set_interact("Read", false, true);
-                        else if (ls.use_hl_type == 2 || ls.use_icon == 3 || ls.use_icon == 53 || ls.use_icon == 54) set_interact("Lockpick", true);
+                        else if (ls.use_hl_type == 2 || ls.use_icon == 3 || ls.use_icon == 53 || ls.use_icon == 54) set_interact(pick == "Lockpick (action)" ? "Lockpick" : pick.c_str(), true);
                         else if (ls.use_icon == 4 || ls.use_icon == 5 || ls.use_icon == 39) set_interact("Unlock", true);
                         else if (ls.use_icon == 30) set_interact("Locked", true);
                         else if (ls.use_hl_type == 3 || ls.use_icon == 10 || ls.use_icon == 59 || ls.use_icon == 45) set_interact("Open");
@@ -4356,6 +4397,7 @@ void check_melee_stacking() {
 void BLSE_CALL on_level_init(const char*, const void* payload, size_t size, void*) {
     if (g.bridge.is_screen_active()) {
         prepare_pictures();
+        load_language();
         if (g.enabled) g.menu.catalog().ensure_loaded(); // quests, stats, descriptions: once, not when the menu first opens
     }
     install_sign_view_hook();

@@ -238,6 +238,7 @@ private:
     uint32_t inv_ammo_version_ = 0;
     int inv_cat_counts_[static_cast<int>(ItemCategory::Count)] = {};
     bool inv_cols_valid_ = false;
+    uint32_t inv_cols_lang_ = 0;
     uint32_t inv_cols_rows_ver_ = 0;
     uint32_t inv_cols_ammo_ver_ = 0;
     ItemCategory inv_cols_cat_ = ItemCategory::All;

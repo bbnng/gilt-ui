@@ -1,4 +1,5 @@
 #include "creation.h"
+#include "lang.h"
 #include "creation_art.h"
 #include "ui_kit.h"
 #include "weapon_icons.h"
@@ -87,6 +88,9 @@ std::string upper(const std::string& s) {
     return out;
 }
 
+// A name the game gave (a clan, a history), in the player's language and in capitals.
+std::string shout(const std::string& s) { return lang::upper(lang::tr(s)); }
+
 std::string lower(const std::string& s) {
     std::string out = s;
     for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -140,6 +144,7 @@ std::string title_case_clan(const std::string& clan) {
     if (s.empty()) return s;
     const std::string l = lower(s);
     if (l == "gladiusdei") return "Gladius Dei";
+    for (const char ch : s) if (ch & 0x80) return s; // not English: as the game writes it
     bool word_start = true;
     for (char& ch : s) {
         const unsigned char u = static_cast<unsigned char>(ch);
@@ -158,7 +163,7 @@ std::string title_case_clan(const std::string& clan) {
 std::string clan_sect_line(const std::string& clan) {
     const std::string name = title_case_clan(clan);
     if (name.empty()) return "";
-    const std::string l = lower(trim(clan));
+    const std::string l = lower(lang::english_clan(clan));
     if (l == "gangrel") return name + "  \xC2\xB7  Independent";
     if (l == "gladiusdei" || l == "condotierre" || l == "mercenary") return name + "  \xC2\xB7  Society of Leopold";
     if (l == "brujah" || l == "malkavian" || l == "nosferatu" || l == "toreador" || l == "tremere" || l == "ventrue")
@@ -178,8 +183,7 @@ const char* clan_epithet(const std::string& clan) {
                                        {"gladiusdei", "Society of Leopold"},
                                        {"condotierre", "Society of Leopold"},
                                        {"mercenary", "Society of Leopold"}};
-    std::string l = trim(clan);
-    for (char& ch : l) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const std::string l = lower(lang::english_clan(clan));
     for (const auto& p : e)
         if (l == p[0]) return p[1];
     return "Kindred Clan";
@@ -188,7 +192,7 @@ const char* clan_epithet(const std::string& clan) {
 const char* clan_key(const std::string& clan) {
     static const char* const keys[] = {"brujah", "gangrel", "malkavian", "nosferatu", "toreador", "tremere", "ventrue",
                                        "gladiusdei", "condotierre", "mercenary"};
-    const std::string l = lower(trim(clan));
+    const std::string l = lower(lang::english_clan(clan));
     for (const char* k : keys)
         if (l == k) return k;
     return nullptr;
@@ -211,6 +215,18 @@ const char* trait_label(const std::string& stat) {
     for (int d = 0; d < 11; ++d)
         if (stat == kDisciplineNames[d]) return kDisciplineLabels[d];
     return "";
+}
+
+std::string no_points(const std::string& pool, bool from_the_start) {
+    const std::string p = lang::tr(pool);
+    return from_the_start ? lang::fill("This clan starts with no %s points.", {p})
+                          : lang::fill("No %s points remaining. Refund a point from another %s trait first.", {p, p});
+}
+
+// "None", the first entry of the list (which a translated game writes in its own language).
+bool no_history(const CreationView& v) {
+    const std::string h = trim(v.history);
+    return h.empty() || upper(h) == "NONE" || (!lang::game_is_english() && !v.histories.empty() && h == trim(v.histories[0]));
 }
 
 } // namespace
@@ -364,14 +380,12 @@ CreationAction CreationUI::trait_step(const std::string& stat, int dir) {
     focus_stat_ = stat;
     if (dir > 0) {
         if (cur >= 5) {
-            hint_ = std::string(trait_label(stat)) + " is at maximum (5).";
+            hint_ = lang::fill("%s is at maximum (5).", {lang::tr(trait_label(stat))});
             hint_t_ = 2.0f;
             return {CreationAction::Kind::Denied, stat, 0};
         }
         if (pool_for(v, stat) == 0) {
-            hint_ = pool_spent(v, stat) == 0 ? "This clan starts with no " + pool_name(stat) + " points."
-                                             : "No " + pool_name(stat) + " points remaining. Refund a point from another " + pool_name(stat) +
-                                                   " trait first.";
+            hint_ = no_points(pool_name(stat), pool_spent(v, stat) == 0);
             hint_t_ = 2.4f;
             shake_pool_ = pool_name(stat);
             shake_t_ = 0.3f;
@@ -381,7 +395,7 @@ CreationAction CreationUI::trait_step(const std::string& stat, int dir) {
         return {CreationAction::Kind::Dot, stat, cur + 1};
     }
     if (cur <= base_of(stat)) {
-        hint_ = std::string(trait_label(stat)) + " cannot go lower.";
+        hint_ = lang::fill("%s cannot go lower.", {lang::tr(trait_label(stat))});
         hint_t_ = 2.0f;
         return {CreationAction::Kind::Denied, stat, 0};
     }
@@ -409,7 +423,8 @@ bool CreationUI::draw(UiCanvas& canvas, const CreationView& v, float dt) {
     // The game's description of a trait, kept once its title shows that trait (the text can lag a poll).
     if (!v.info_stat.empty() && !trim(v.trait_text).empty()) {
         const std::string title = upper(trim(v.trait_title));
-        if (!title.empty() && (title.find(upper(v.info_stat)) != std::string::npos || title.find(upper(trait_label(v.info_stat))) != std::string::npos))
+        const std::string own = lang::game_stat(v.info_stat); // what a translated game calls it
+        if (!title.empty() && ((!own.empty() && title.find(upper(own)) != std::string::npos) || title.find(upper(v.info_stat)) != std::string::npos || title.find(upper(trait_label(v.info_stat))) != std::string::npos))
             trait_desc_[v.info_stat] = trim(v.trait_text);
     }
     // The Base page's one description box shows the clan or the history changed last: each is kept by
@@ -540,8 +555,8 @@ void CreationUI::draw_button(UiCanvas& canvas, const char* id, const char* label
     canvas.box(id, mf.x(x), mf.y(cy - h * 0.5f), mf.dw(w), mf.dh(h), 0x00000000u, 0, kZ + 8);
     canvas.clickable(id, enabled);
     std::snprintf(sub, sizeof(sub), "%s.t", id);
-    canvas.text(sub, label, mf.x(x + w * 0.5f), mf.y(cy), mul_alpha(lerp_color(kBone, 0xFFF4DEFFu, hv), ba), mf.font(13.5f), caps_face_,
-                700, 0, 1, 1, kZ + 9);
+    canvas.text(sub, label, mf.x(x + w * 0.5f), mf.y(cy), mul_alpha(lerp_color(kBone, 0xFFF4DEFFu, hv), ba),
+                fit_px(canvas, mf, label, 13.5f, caps_face_, 700, w - 24.0f), caps_face_, 700, 0, 1, 1, kZ + 9);
 }
 
 // ---- the questionnaire
@@ -738,14 +753,11 @@ void CreationUI::draw_header(UiCanvas& canvas, const CreationView& v, float a) {
         const bool cur = s == step_;
         canvas.box(id, mf.x(cx - 92.0f), mf.y(cy - 24.0f), mf.dw(184.0f), mf.dh(48.0f), 0x00000000u, 0, kZ + 8);
         canvas.clickable(id, true);
-        std::string label;  // tracked caps, as the menus' tabs
-        for (const char ch : upper(kStepNames[s])) {
-            if (!label.empty()) label.push_back(' ');
-            label.push_back(ch);
-        }
+        const std::string label = lang::tracked(kStepNames[s]);  // tracked caps, as the menus' tabs
+        const int label_px = fit_px(canvas, mf, label.c_str(), 15.5f, caps_face_, 700, 180.0f);
         const uint32_t col = cur ? kBone : lerp_color(mul_alpha(kMuted, 0.78f), kCaption, h);
         std::snprintf(id, sizeof(id), "cc.st%d.t", static_cast<int>(s));
-        canvas.text(id, label.c_str(), mf.x(cx), mf.y(cy), mul_alpha(col, cur ? a : ha), mf.font(15.5f), caps_face_, 700, 0, 1, 1, kZ + 10);
+        canvas.text(id, label.c_str(), mf.x(cx), mf.y(cy), mul_alpha(col, cur ? a : ha), label_px, caps_face_, 700, 0, 1, 1, kZ + 10);
         if (cur) {
             // Seated on the rail, as in the menus.
             draw_chrome(canvas, "cc.st.gl", chrome::k_tab_glow, mf.x(cx - 110.0f), mf.y(78.0f), mf.dw(220.0f), mf.dh(32.0f),
@@ -758,7 +770,7 @@ void CreationUI::draw_header(UiCanvas& canvas, const CreationView& v, float a) {
         const bool unnamed = nm_trim.empty() || upper(nm_trim) == "UNNAMED";
         const bool owe = (s == kIdentity && unnamed) || (s == kTraits && !missing(v).empty());
         if (owe) {
-            const float tw = text_w_ref(canvas, mf, label.c_str(), mf.font(15.5f), caps_face_, 700);
+            const float tw = text_w_ref(canvas, mf, label.c_str(), label_px, caps_face_, 700);
             std::snprintf(id, sizeof(id), "cc.st%d.o", static_cast<int>(s));
             draw_chrome(canvas, id, chrome::k_gem_equipped, mf.x(cx - tw * 0.5f - 26.0f), mf.y(cy - 5.0f), mf.dw(10.0f), mf.dh(10.0f),
                         mul_alpha(0xFFFFFFFFu, cur ? a : ha), kZ + 10);
@@ -914,7 +926,7 @@ void CreationUI::draw_clan(UiCanvas& canvas, const CreationView& v, float a) {
                           mul_alpha(sel ? kGiltHi : lerp_color(0x9C8256FFu, kGilt, h), ra), kZ + 5);
         }
         std::snprintf(id, sizeof(id), "cc.cl%d.t", static_cast<int>(i));
-        canvas.text(id, upper(trim(name)).c_str(), mf.x(152.0f + 4.0f * h), mf.y(y + 34.0f), mul_alpha(sel ? kBone : lerp_color(kMuted, kBone, h), ra),
+        canvas.text(id, shout(trim(name)).c_str(), mf.x(152.0f + 4.0f * h), mf.y(y + 34.0f), mul_alpha(sel ? kBone : lerp_color(kMuted, kBone, h), ra),
                     mf.font(18.0f), caps_face_, 700, 0, 0, 1, kZ + 5);
         y += 76.0f;
     }
@@ -925,7 +937,7 @@ void CreationUI::draw_clan(UiCanvas& canvas, const CreationView& v, float a) {
     const std::string sig = clan_sigil(v.clan);
     if (!sig.empty())
         canvas.sprite("cc.c.sig", sig.c_str(), mf.x(kInR - 92.0f), mf.y(168.0f), mf.dw(92.0f), mf.dh(92.0f), mul_alpha(kGilt, a), kZ + 4);
-    canvas.text("cc.c.name", upper(trim(v.clan)).c_str(), mf.x(x), mf.y(206.0f), mul_alpha(kBone, a), mf.font(36.0f), caps_face_, 700, 0, 0, 1,
+    canvas.text("cc.c.name", shout(trim(v.clan)).c_str(), mf.x(x), mf.y(206.0f), mul_alpha(kBone, a), mf.font(36.0f), caps_face_, 700, 0, 0, 1,
                 kZ + 4);
     canvas.text("cc.c.sub", clan_epithet(v.clan), mf.x(x), mf.y(242.0f), mul_alpha(kCaption, a), mf.font(17.0f), text_face_, 400,
                 BLSE_FONT_ITALIC, 0, 1, kZ + 4);
@@ -1010,7 +1022,7 @@ void CreationUI::draw_identity(UiCanvas& canvas, const CreationView& v, float a)
                    sel ? mul_alpha(0x3A1C1ED8u, a) : mul_alpha(0xC9A35C14u, a * h),
                    sel ? mul_alpha(kGiltHi, a) : mul_alpha(lerp_color(0xC9A35C00u, 0xC9A35C48u, h), a), kZ + 3, mf.dh(2.0f));
         canvas.clickable(id, true);
-        const std::string label = upper(g);
+        const std::string label = shout(g);
         const int gp = mf.font(14.0f);
         const float tw = text_w_ref(canvas, mf, label.c_str(), gp, caps_face_, 700);
         const float tx = gx + 74.0f + (sel ? 9.0f : 0.0f);
@@ -1052,8 +1064,8 @@ void CreationUI::draw_identity(UiCanvas& canvas, const CreationView& v, float a)
     }
     canvas.box("cc.i.vr", mf.x(380.0f), mf.y(320.0f), mf.dw(1.0f), mf.dh(576.0f), mul_alpha(kHair, a), 0, kZ + 3);
     const float x = 404.0f, w = kInR - x;
-    const bool none = trim(v.history).empty() || upper(trim(v.history)) == "NONE";
-    canvas.text("cc.i.ht", none ? "NO HISTORY" : upper(trim(v.history)).c_str(), mf.x(x), mf.y(366.0f), mul_alpha(kBone, a), mf.font(24.0f),
+    const bool none = no_history(v);
+    canvas.text("cc.i.ht", none ? "NO HISTORY" : shout(trim(v.history)).c_str(), mf.x(x), mf.y(366.0f), mul_alpha(kBone, a), mf.font(24.0f),
                 caps_face_, 700, 0, 0, 1, kZ + 4);
     left_rule(canvas, mf, "cc.i.r", x, x + 260.0f, 394.0f, a, kZ + 4);
     const ClipRect clip{true, mf.x(x), mf.y(410.0f), mf.dw(w), mf.dh(480.0f)};
@@ -1327,9 +1339,8 @@ void CreationUI::draw_traits(UiCanvas& canvas, const CreationView& v, float a) {
     const bool buy_hover = starts(hovered_, "cc.tp.") ||
                            (starts(hovered_, "cc.tc.") && std::atoi(hovered_.c_str() + hovered_.rfind('.') + 1) > cur);
     if (buy_hover && trait_of_id(hovered_) == stat && cur >= 0 && target < 0) {
-        if (cur >= 5) why = std::string(trait_label(stat)) + " is at maximum (5).";
-        else if (pool_for(v, stat) + pool_spent(v, stat) == 0) why = "This clan starts with no " + pool_name(stat) + " points.";
-        else why = "No " + pool_name(stat) + " points remaining. Refund a point from another " + pool_name(stat) + " trait first.";
+        if (cur >= 5) why = lang::fill("%s is at maximum (5).", {lang::tr(trait_label(stat))});
+        else why = no_points(pool_name(stat), pool_for(v, stat) + pool_spent(v, stat) == 0);
     }
     const auto desc = trait_desc_.find(stat);
     if (hint_t_ > 0.0f || !why.empty()) {
@@ -1414,11 +1425,11 @@ void CreationUI::draw_begin(UiCanvas& canvas, const CreationView& v, float a) {
     const bool ready = miss.empty() && named && (v.can_accept != 0);
     canvas.sprite("cc.b.seal", clan_seal_path(v.clan.c_str(), false), mf.x(kInL - 6.0f), mf.y(166.0f), mf.dw(118.0f), mf.dh(118.0f),
                   mul_alpha(0xFFFFFFFFu, a), kZ + 4);
-    canvas.text("cc.b.n", name.empty() ? "UNNAMED" : upper(name).c_str(), mf.x(240.0f), mf.y(196.0f), mul_alpha(name.empty() ? kDim : kBone, a),
+    canvas.text("cc.b.n", name.empty() ? "UNNAMED" : lang::upper(name).c_str(), mf.x(240.0f), mf.y(196.0f), mul_alpha(name.empty() ? kDim : kBone, a),
                 mf.font(36.0f), caps_face_, 700, 0, 0, 1, kZ + 4);
     std::string line = title_case_clan(v.clan);
     if (!trim(v.gender).empty()) line += "  \xC2\xB7  " + trim(v.gender);
-    if (!trim(v.history).empty() && upper(trim(v.history)) != "NONE") line += "  \xC2\xB7  " + trim(v.history);
+    if (!no_history(v)) line += "  \xC2\xB7  " + trim(v.history);
     canvas.text("cc.b.l", line.c_str(), mf.x(240.0f), mf.y(234.0f), mul_alpha(kCaption, a), mf.font(19.0f), text_face_, 400, BLSE_FONT_ITALIC, 0, 1,
                 kZ + 4);
     // The clan's disciplines as three framed pills spanning to the folio's edge.
@@ -1541,7 +1552,7 @@ void CreationUI::draw_begin(UiCanvas& canvas, const CreationView& v, float a) {
     }
     canvas.box("cc.b.fhr", mf.x(556.0f), mf.y(704.0f), mf.dw(kInR - 556.0f), mf.dh(1.0f), mul_alpha(kHair, a), 0, kZ + 3);
     canvas.text("cc.b.hk", "HISTORY", mf.x(556.0f), mf.y(736.0f), mul_alpha(kCaption, a), mf.font(13.0f), caps_face_, 700, 0, 0, 1, kZ + 4);
-    const bool none = trim(v.history).empty() || upper(trim(v.history)) == "NONE";
+    const bool none = no_history(v);
     canvas.text("cc.b.hv", none ? "None" : trim(v.history).c_str(), mf.x(556.0f), mf.y(770.0f), mul_alpha(none ? kDim : kBone, a),
                 mf.font(19.0f), text_face_, 400, none ? BLSE_FONT_ITALIC : 0, 0, 1, kZ + 4);
     canvas.text("cc.b.ck", "CLAN", mf.x(556.0f), mf.y(812.0f), mul_alpha(kCaption, a), mf.font(13.0f), caps_face_, 700, 0, 0, 1, kZ + 4);

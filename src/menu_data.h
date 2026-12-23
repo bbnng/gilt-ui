@@ -134,6 +134,7 @@ struct ItemCatalogMeta {
     std::string ammo_name;
     std::string ammo_description;
     std::string description;
+    std::string game_description; // the game's own, where GiltUI has another one
     std::string effect_summary;
 
     int worth = 0;
@@ -204,6 +205,7 @@ class MenuCatalog {
 public:
     void init(const BLSE_HostAPI* host);
     void ensure_loaded();
+    void refresh_texts(); // another language: the descriptions of the items already looked up
 
     const ItemCatalogMeta& item_meta(const char* classname);
     const ItemCatalogMeta& item_meta(const std::string& classname) { return item_meta(classname.c_str()); }
@@ -215,7 +217,7 @@ public:
     std::string clan_text(const std::string& clan_name) const;
     int resolve_xp_award(const std::string& raw) const;
     // Returns a concise single-line Skyrim-style objective for the top-center quest banner
-    // (override file -> curated 281-stage VTMB table -> smart runtime sentence condenser).
+    // (override file -> the language file's -> the journal text made shorter).
     std::string short_quest_objective(const std::string& quest_title, int stage_id,
                                       const std::string& fallback_desc) const;
 
@@ -227,7 +229,6 @@ public:
     void parse_map_names(const char* text);
     void parse_stat_help(const char* text);
     void parse_clan_docs(const char* text);
-    void parse_item_descriptions(const char* text);
     void parse_item_vdata(const char* text, ItemCatalogMeta& meta) const;
 
     // Allows offline tests / demo to inject parsed metadata cleanly.
@@ -247,7 +248,6 @@ private:
     std::unordered_map<std::string, std::string> map_names_;
     std::unordered_map<std::string, std::string> stat_help_;
     std::unordered_map<std::string, std::string> clan_text_;
-    std::unordered_map<std::string, std::string> item_desc_overrides_;
     std::unordered_map<std::string, std::string> quest_obj_overrides_;
 };
 

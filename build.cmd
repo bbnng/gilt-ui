@@ -14,7 +14,7 @@ if not exist mod\giltui\blse\plugins mkdir mod\giltui\blse\plugins
 
 rc /nologo /Isrc /fo build\giltui.res src\giltui.rc || exit /b 1
 
-set "SRCS=src\giltui.cpp src\ui_primitives.cpp src\world_state.cpp src\hud_screen.cpp src\menu_data.cpp src\quest_objectives.cpp src\menu_suite.cpp src\rose_sheet.cpp src\barter_screen.cpp src\ui_kit.cpp src\dialog_box.cpp src\front_end.cpp src\screen_transition.cpp src\creation.cpp src\mcm.cpp src\console_screen.cpp src\layout_config.cpp src\layout_editor.cpp"
+set "SRCS=src\giltui.cpp src\ui_primitives.cpp src\world_state.cpp src\hud_screen.cpp src\menu_data.cpp src\quest_objectives.cpp src\menu_suite.cpp src\rose_sheet.cpp src\barter_screen.cpp src\ui_kit.cpp src\lang.cpp src\dialog_box.cpp src\front_end.cpp src\screen_transition.cpp src\creation.cpp src\mcm.cpp src\console_screen.cpp src\layout_config.cpp src\layout_editor.cpp"
 cl /nologo /MP /std:c++17 /permissive- /utf-8 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /EHsc /MT /O2 /arch:SSE2 /Iinclude /Isrc /LD %SRCS% build\giltui.res /Fobuild\ /Febuild\giltui.dll /link gdi32.lib /INCREMENTAL:NO /IMPLIB:build\giltui.lib || exit /b 1
 copy /y build\giltui.dll mod\giltui\blse\plugins\giltui.dll >nul || exit /b 1
 echo == built build\giltui.dll and mod\giltui\blse\plugins\giltui.dll
@@ -22,7 +22,7 @@ echo == built build\giltui.dll and mod\giltui\blse\plugins\giltui.dll
 if /i "%~1"=="notest" exit /b 0
 
 if not exist build\test mkdir build\test
-set "TEST_SRCS=tests\giltui_test.cpp src\ui_primitives.cpp src\world_state.cpp src\hud_screen.cpp src\menu_data.cpp src\quest_objectives.cpp src\menu_suite.cpp src\rose_sheet.cpp src\barter_screen.cpp src\ui_kit.cpp src\dialog_box.cpp src\front_end.cpp src\screen_transition.cpp src\creation.cpp src\mcm.cpp src\console_screen.cpp src\layout_config.cpp src\layout_editor.cpp"
+set "TEST_SRCS=tests\giltui_test.cpp src\ui_primitives.cpp src\world_state.cpp src\hud_screen.cpp src\menu_data.cpp src\quest_objectives.cpp src\menu_suite.cpp src\rose_sheet.cpp src\barter_screen.cpp src\ui_kit.cpp src\lang.cpp src\dialog_box.cpp src\front_end.cpp src\screen_transition.cpp src\creation.cpp src\mcm.cpp src\console_screen.cpp src\layout_config.cpp src\layout_editor.cpp"
 cl /nologo /MP /std:c++17 /permissive- /utf-8 /D_CRT_SECURE_NO_WARNINGS /W4 /WX /EHsc /MT /O2 /arch:SSE2 /Iinclude /Isrc %TEST_SRCS% /Fobuild\test\ /Febuild\giltui_test.exe || exit /b 1
 build\giltui_test.exe || exit /b 1
 

@@ -1,4 +1,5 @@
 #include "menu_suite.h"
+#include "lang.h"
 #include "ui_kit.h"
 #include "item_atlas.h"
 #include "menu_chrome.h"
@@ -61,28 +62,10 @@ const char* skyui_category_title(ItemCategory cat) {
     }
 }
 
-std::string lower_copy(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
+std::string lower_copy(const std::string& s) { return lang::lower(s); }
 
-std::string upper_copy(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return out;
-}
-
-std::string upper_tracked(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() * 2);
-    for (size_t i = 0; i < s.size(); ++i) {
-        char c = static_cast<char>(std::toupper(static_cast<unsigned char>(s[i])));
-        out.push_back(c);
-        if (i + 1 < s.size() && c != ' ') out.push_back(' ');
-    }
-    return out;
-}
+// In the player's language and in capitals, for titles.
+std::string upper_copy(const std::string& s) { return lang::upper(lang::tr(s)); }
 
 std::string format_money(int dollars) {
     char raw[32];
@@ -726,7 +709,7 @@ void MenuSuite::rebuild_inventory_view() {
         if (category_ != ItemCategory::All && meta.category != category_) continue;
         if (!q.empty()) {
             const std::string dn = lower_copy(meta.display_name);
-            const std::string tl = lower_copy(meta.type_label);
+            const std::string tl = lower_copy(lang::tr(meta.type_label));
             if (dn.find(q) == std::string::npos && tl.find(q) == std::string::npos) continue;
         }
 
@@ -1858,7 +1841,7 @@ void MenuSuite::draw_shell(UiCanvas& canvas, float alpha, float y_off) {
     const float hdr_cy = wy + mf.dh(34.0f);
     if (tab_ == MenuTab::Upgrades) {
         const float cx = mf.x(960.0f);
-        std::string tracked = upper_tracked("UPGRADES");
+        std::string tracked = lang::tracked("UPGRADES");
         canvas.text("ms.tab.tu", tracked.c_str(), cx, hdr_cy, mul_alpha(theme::kBone, alpha),
                     mf.font(22.0f), font_display_.c_str(), 700, 0, 1, 1, Z + 14);
         draw_chrome(canvas, "ms.tab.gl", chrome::k_tab_glow,
@@ -1886,7 +1869,7 @@ void MenuSuite::draw_shell(UiCanvas& canvas, float alpha, float y_off) {
                        0x00000000u, 0, Z + 8, mf.dh(3.0f));
             canvas.clickable(id, true);
 
-            std::string tracked = upper_tracked(dtabs[i].name);
+            std::string tracked = lang::tracked(dtabs[i].name);
             std::snprintf(id, sizeof(id), "ms.tab.t%d", dtabs[i].id_idx);
             uint32_t tc = active ? theme::kBone : (hov ? theme::kGiltCaption : mul_alpha(kReadableMuted, 0.78f));
             canvas.text(id, tracked.c_str(), dtabs[i].x, hdr_cy, mul_alpha(tc, alpha),
@@ -2026,7 +2009,7 @@ void MenuSuite::draw_inventory_tab(UiCanvas& canvas, float alpha, float y_off, f
     enum { kName, kType, kEffect, kAmmo, kValue, kColumns };
     const bool searching = !inv_search_.empty();
     const UiViewport& cvp = canvas.viewport();
-    if (!inv_cols_valid_ || inv_cols_rows_ver_ != inv_rows_version_ ||
+    if (!inv_cols_valid_ || inv_cols_lang_ != lang::generation() || inv_cols_rows_ver_ != inv_rows_version_ ||
         (show_ammo && inv_cols_ammo_ver_ != inv_ammo_version_) ||
         inv_cols_cat_ != category_ || inv_cols_searching_ != searching ||
         inv_cols_fit_ != mf.fit || inv_cols_x0_ != kColName || inv_cols_x1_ != kPadR ||
@@ -2054,6 +2037,7 @@ void MenuSuite::draw_inventory_tab(UiCanvas& canvas, float alpha, float y_off, f
             inv_columns_.place(kColumns, kColName, kPadR);
         }
         inv_cols_valid_ = inv_columns_.measured();
+        inv_cols_lang_ = lang::generation();
         inv_cols_rows_ver_ = inv_rows_version_;
         inv_cols_ammo_ver_ = inv_ammo_version_;
         inv_cols_cat_ = category_;
@@ -2840,7 +2824,7 @@ void MenuSuite::draw_journal_tab(UiCanvas& canvas, float alpha, float y_off) {
         std::snprintf(id, sizeof(id), "ms.jf.t%d", i);
         canvas.text(id, f_labels[i], cx + mf.dw(75.5f), cy + mf.dh(16.0f),
                     mul_alpha(active ? theme::kBone : (hov ? theme::kGiltCaption : kReadableMuted), alpha),
-                    mf.font(13.5f), font_display_.c_str(), 700, 0, 1, 1, Z + 5);
+                    fit_px(canvas, mf, f_labels[i], 13.5f, font_display_.c_str(), 700, 143.0f), font_display_.c_str(), 700, 0, 1, 1, Z + 5);
         if (active) {
             canvas.line("ms.jf.ul", cx + mf.dw(18.0f), cy + mf.dh(33.0f),
                         cx + mf.dw(133.0f), cy + mf.dh(33.0f), mul_alpha(theme::kGilt, alpha), 2, Z + 6);
@@ -3214,7 +3198,7 @@ void MenuSuite::draw_tween_menu(UiCanvas& canvas, float alpha, float y_off, floa
         canvas.box(id, mf.x(sl.hx), mf.y(sl.hy) + y_off, mf.dw(sl.hw), mf.dh(sl.hh), 0x00000000u, 0, Z + 8);
         canvas.clickable(id, true);
 
-        const std::string tracked = upper_tracked(sl.title);
+        const std::string tracked = lang::tracked(sl.title);
         const uint32_t title_col = lerp_rgba(0xB8AFA0C0u, 0xFFF6E6FFu, t);
         std::snprintf(id, sizeof(id), "ms.tw.t%d", sl.dir);
         canvas.text(id, tracked.c_str(), mf.x(sl.tx + shift_x), mf.y(sl.ty + shift_y) + y_off,
@@ -3370,7 +3354,7 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
         }
 
         // Next XP cost label on the right edge of the column
-        char cbuf[20];
+        char cbuf[32];
         uint32_t ccol = mul_alpha(kReadableMuted, 0.58f);
         if (max_v == 0) {
             std::snprintf(cbuf, sizeof(cbuf), "LOCKED");
@@ -3518,13 +3502,13 @@ void MenuSuite::draw_upgrades_tab(UiCanvas& canvas, float alpha, float y_off) {
                 mul_alpha(0xC9A35C24u, alpha), 1, Z + 3);
     std::string summary;
     if (spent_xp > 0) {
-        summary = "Staged: ";
+        summary = lang::tr(std::string("Staged:")) + " ";
         bool first = true;
         auto add_s = [&](const char* nm, int d) {
             if (d <= 0) return;
             if (!first) summary += ", ";
             first = false;
-            summary += nm;
+            summary += lang::tr(nm);
             summary += " +";
             summary += std::to_string(d);
         };

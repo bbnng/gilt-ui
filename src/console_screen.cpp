@@ -1,4 +1,5 @@
 #include "console_screen.h"
+#include "lang.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -761,13 +762,13 @@ void ConsoleScreen::update_and_draw(UiCanvas& canvas, const ConsoleContextInfo& 
         };
 
         if (!ctx.target_name.empty() && !ctx.target_class.empty()) {
-            draw_r("con.r.tc", "Target: " + ctx.target_class, 0xC9B382E8u);
+            draw_r("con.r.tc", lang::fill("Target: %s", {lang::tr(ctx.target_class)}), 0xC9B382E8u);
         }
         if (!ctx.map_name.empty()) {
-            draw_r("con.r.mp", "Map: " + ctx.map_name);
+            draw_r("con.r.mp", lang::fill("Map: %s", {lang::tr(ctx.map_name)}));
         }
         if (!ctx.clan_name.empty()) {
-            draw_r("con.r.cl", "Clan: " + ctx.clan_name);
+            draw_r("con.r.cl", lang::fill("Clan: %s", {lang::tr(ctx.clan_name)}));
         }
         char buf[96];
         std::snprintf(buf, sizeof(buf), "Health: %d/%d   Blood: %d/%d",

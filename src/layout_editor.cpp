@@ -2,6 +2,7 @@
 #define NOMINMAX
 #endif
 #include "layout_editor.h"
+#include "lang.h"
 #include "ui_kit.h"
 
 #include <algorithm>
@@ -32,9 +33,7 @@ bool ieq_le(const std::string& a, const std::string& b) {
 }
 
 std::string upper_le(const std::string& s) {
-    std::string out = s;
-    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    return out;
+    return lang::upper(lang::tr(s));
 }
 
 struct InMenusGuard {
@@ -182,7 +181,7 @@ void LayoutEditor::cycle_preset(int delta) {
     if (presets_.empty()) return;
     const int n = static_cast<int>(presets_.size());
     preset_idx_ = (preset_idx_ + delta % n + n) % n;
-    set_status("Selected preset: " + presets_[static_cast<size_t>(preset_idx_)] + " (click LOAD or SAVE)");
+    set_status(lang::fill("Selected preset: %s (click LOAD or SAVE)", {lang::tr(presets_[static_cast<size_t>(preset_idx_)])}));
 }
 
 void LayoutEditor::save_active_preset() {
@@ -199,7 +198,7 @@ void LayoutEditor::save_active_preset() {
     cfg_->active_preset = target;
     const bool ok = layout_save_preset(loader_dir_, target, *cfg_);
     notify_changed();
-    set_status(ok ? ("Saved preset \"" + target + "\"") : "Saved active layout to giltui.ini");
+    set_status(ok ? lang::fill("Saved preset \"%s\"", {lang::tr(target)}) : std::string("Saved active layout to giltui.ini"));
 }
 
 void LayoutEditor::load_active_preset() {
@@ -207,9 +206,9 @@ void LayoutEditor::load_active_preset() {
     const std::string target = presets_[static_cast<size_t>(preset_idx_)];
     if (layout_load_preset(loader_dir_, target, *cfg_)) {
         notify_changed();
-        set_status("Loaded preset \"" + target + "\"");
+        set_status(lang::fill("Loaded preset \"%s\"", {lang::tr(target)}));
     } else {
-        set_status("Preset \"" + target + "\" has not been saved yet");
+        set_status(lang::fill("Preset \"%s\" has not been saved yet", {lang::tr(target)}));
     }
 }
 
@@ -324,7 +323,7 @@ void LayoutEditor::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y
 
         // Label tag anchored cleanly to top-left of bounding box (inside if near screen top)
         const char* flip_badge = (tr.flip_x && tr.flip_y) ? "  [HV]" : (tr.flip_x ? "  [H]" : (tr.flip_y ? "  [V]" : ""));
-        char tag_txt[96];
+        char tag_txt[192];
         if (meta.resizable_wh) {
             float lx0 = 0.0f, ly0 = 0.0f, lx1 = 0.0f, ly1 = 0.0f;
             layout_inv_list_bounds(cfg_, lx0, ly0, lx1, ly1);
@@ -338,13 +337,14 @@ void LayoutEditor::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y
         }
         const int tag_px = mf.font(11.5f);
         const float tag_w = text_w_ref(canvas, mf, tag_txt, tag_px, font_caps_.c_str(), 700) + 14.0f;
+        const float tag_x = std::max(0.0f, std::min(r.x, 1.0f - mf.dw(tag_w + 4.0f))); // whole on the screen
         const float tag_h_n = mf.dh(20.0f);
         const float tag_y = (r.y > tag_h_n + 0.01f) ? (r.y - tag_h_n - mf.dh(2.0f)) : (r.y + mf.dh(2.0f));
         std::snprintf(id, sizeof(id), "le.tg.%u", static_cast<unsigned>(idx));
-        canvas.box(id, r.x, tag_y, mf.dw(tag_w), tag_h_n,
+        canvas.box(id, tag_x, tag_y, mf.dw(tag_w), tag_h_n,
                    sel ? 0x1A130CE8u : 0x0D0A0DD8u, bord, z_box + 2, mf.dh(2.0f));
         std::snprintf(id, sizeof(id), "le.tl.%u", static_cast<unsigned>(idx));
-        canvas.text(id, tag_txt, r.x + mf.dw(7.0f), tag_y + tag_h_n * 0.5f,
+        canvas.text(id, tag_txt, tag_x + mf.dw(7.0f), tag_y + tag_h_n * 0.5f,
                     sel ? kLeGiltHi : kLeBone, tag_px, font_caps_.c_str(), 700, 0, 0, 1, z_box + 3);
 
         // Side edge grab handles (Left / Right / Top / Bottom) for width & height resizable windows
@@ -422,17 +422,17 @@ void LayoutEditor::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y
     const auto& smeta = layout_slot_meta(selected_slot_);
     const auto& str = cfg_->get(selected_slot_);
     const char* mode_lbl = (mode_ == LayoutMode::Hud) ? "HUD" : ((mode_ == LayoutMode::Inventory) ? "INVENTORY / BARTER" : "QUICKLOOT");
-    char info_top[96], info_sub[112];
+    char info_top[96], info_sub[224];
     std::snprintf(info_top, sizeof(info_top), "LAYOUT EDITOR  \xC2\xB7  %s", mode_lbl);
     if (smeta.resizable_wh) {
         float lx0 = 0.0f, ly0 = 0.0f, lx1 = 0.0f, ly1 = 0.0f;
         layout_inv_list_bounds(cfg_, lx0, ly0, lx1, ly1);
-        std::snprintf(info_sub, sizeof(info_sub), "%s   W: %.0f  H: %.0f  X: %+.0f  Y: %+.0f",
-                      smeta.label, static_cast<double>(lx1 - lx0), static_cast<double>(ly1 - ly0),
+        std::snprintf(info_sub, sizeof(info_sub), "%s   %s: %.0f  %s: %.0f  X: %+.0f  Y: %+.0f",
+                      lang::tr(smeta.label), lang::tr("Width"), static_cast<double>(lx1 - lx0), lang::tr("Height"), static_cast<double>(ly1 - ly0),
                       static_cast<double>(str.dx), static_cast<double>(str.dy));
     } else {
-        std::snprintf(info_sub, sizeof(info_sub), "%s   X: %+.0f   Y: %+.0f   SIZE: %.2fx",
-                      smeta.label, static_cast<double>(str.dx), static_cast<double>(str.dy), static_cast<double>(str.scale));
+        std::snprintf(info_sub, sizeof(info_sub), "%s   X: %+.0f   Y: %+.0f   %s: %.2fx",
+                      lang::tr(smeta.label), static_cast<double>(str.dx), static_cast<double>(str.dy), lang::tr("Size"), static_cast<double>(str.scale));
     }
     canvas.text("le.tb.m", info_top, mf.x(tb_x + 18.0f), mf.y(tb_y + 18.0f),
                 kLeGilt, mf.font(11.5f), font_caps_.c_str(), 700, 0, 0, 1, z_tb + 2);
@@ -452,7 +452,7 @@ void LayoutEditor::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y
         char tid[48];
         std::snprintf(tid, sizeof(tid), "%s.t", bid);
         canvas.text(tid, label, mf.x(bx + bw * 0.5f), mf.y(tb_cy),
-                    (primary || bhot) ? kLeGiltHi : kLeBone, mf.font(12.5f), font_caps_.c_str(), 700, 0, 1, 1, z_tb + 3);
+                    (primary || bhot) ? kLeGiltHi : kLeBone, fit_px(canvas, mf, label, 12.5f, font_caps_.c_str(), 700, bw - 12.0f), font_caps_.c_str(), 700, 0, 1, 1, z_tb + 3);
     };
 
     // Center: Flip H / Flip V toggles for selected element
@@ -508,14 +508,14 @@ bool LayoutEditor::on_hud_click(const char* id, const char* button, float norm_x
         auto& tr = cfg_->get(selected_slot_);
         tr.flip_x = !tr.flip_x;
         notify_changed();
-        set_status(std::string(layout_slot_meta(selected_slot_).label) + (tr.flip_x ? " flipped horizontally" : " horizontal flip cleared"));
+        set_status(lang::fill(tr.flip_x ? "%s flipped horizontally" : "%s horizontal flip cleared", {lang::tr(std::string(layout_slot_meta(selected_slot_).label))}));
         return true;
     }
     if (std::strcmp(id, "le.flipv") == 0 && is_m1) {
         auto& tr = cfg_->get(selected_slot_);
         tr.flip_y = !tr.flip_y;
         notify_changed();
-        set_status(std::string(layout_slot_meta(selected_slot_).label) + (tr.flip_y ? " flipped vertically" : " vertical flip cleared"));
+        set_status(lang::fill(tr.flip_y ? "%s flipped vertically" : "%s vertical flip cleared", {lang::tr(std::string(layout_slot_meta(selected_slot_).label))}));
         return true;
     }
     if (std::strcmp(id, "le.pr.prev") == 0 && is_m1) { cycle_preset(-1); return true; }
@@ -533,7 +533,7 @@ bool LayoutEditor::on_hud_click(const char* id, const char* button, float norm_x
             if (is_m2) {
                 cfg_->get(selected_slot_).reset();
                 notify_changed();
-                set_status(std::string("Reset ") + layout_slot_meta(selected_slot_).label + " to default");
+                set_status(lang::fill("Reset %s to default", {lang::tr(std::string(layout_slot_meta(selected_slot_).label))}));
                 return true;
             }
             if (is_m1) {
@@ -615,19 +615,19 @@ bool LayoutEditor::on_key(const char* key) {
     if (_stricmp(key, "h") == 0) {
         tr.flip_x = !tr.flip_x;
         notify_changed();
-        set_status(std::string(meta.label) + (tr.flip_x ? " flipped horizontally" : " horizontal flip cleared"));
+        set_status(lang::fill(tr.flip_x ? "%s flipped horizontally" : "%s horizontal flip cleared", {lang::tr(std::string(meta.label))}));
         return true;
     }
     if (_stricmp(key, "v") == 0) {
         tr.flip_y = !tr.flip_y;
         notify_changed();
-        set_status(std::string(meta.label) + (tr.flip_y ? " flipped vertically" : " vertical flip cleared"));
+        set_status(lang::fill(tr.flip_y ? "%s flipped vertically" : "%s vertical flip cleared", {lang::tr(std::string(meta.label))}));
         return true;
     }
     if (_stricmp(key, "BACKSPACE") == 0 || _stricmp(key, "DEL") == 0) {
         tr.reset();
         notify_changed();
-        set_status(std::string("Reset ") + meta.label + " to default");
+        set_status(lang::fill("Reset %s to default", {lang::tr(std::string(meta.label))}));
         return true;
     }
     return true; // consume all keys while editor is active

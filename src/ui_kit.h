@@ -66,6 +66,10 @@ void draw_step_button(UiCanvas& canvas, const MenuFrame& mf, const char* id, boo
 // Width of a text in reference pixels (an estimate before the first frame, when BLSE can't measure).
 float text_w_ref(const UiCanvas& canvas, const MenuFrame& mf, const char* str, int size_px,
                  const char* face, int weight, int flags = 0);
+// The pixel size for a text of `size` that has only `room` (reference pixels) in one line: smaller letters
+// where a translation is longer than the English, down to about half.
+int fit_px(const UiCanvas& canvas, const MenuFrame& mf, const char* str, float size, const char* face, int weight,
+           float room, int flags = 0);
 
 // The columns of an item list with the same empty space between each two: every column is as wide as its
 // widest entry, and what is left of the row is shared out evenly. Measured over the whole list, so
