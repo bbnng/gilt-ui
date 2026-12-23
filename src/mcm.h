@@ -97,6 +97,8 @@ std::string mcm_python_literal(const std::string& value, McmKind kind, int decim
 std::string mcm_build_python_var_snippet(const std::string& python_var, const std::string& value,
                                          McmKind kind, int decimals);
 std::string mcm_build_python_overrides_script(const std::string& overrides_ini_text);
+void mcm_read_python_overrides(McmMod& mod, const std::string& overrides_ini_text);
+bool mcm_save_control(const McmMod& mod, const McmControl& ctrl); // into the .ini its value belongs to
 std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
                                         const std::vector<McmMod>* dynamic_mods = nullptr);
 bool mcm_write_ini_file(const std::wstring& path, const std::string& section,

@@ -28,8 +28,8 @@ Third-party material (not covered by the license above)
 
 2. Fonts
    mod/giltui/fonts/ holds Cinzel and Cormorant Garamond, and the GiltUI fonts, which are modified
-   versions of Cinzel, Cinzel Decorative, Cormorant Garamond, Grenze Gotisch, Lacquer, Playball and
-   Syne Tactile. All are licensed under the SIL Open Font License 1.1 (see the OFL-*.txt files there).
+   versions of Cinzel, Cinzel Decorative, Cormorant Garamond, Cormorant SC, Grenze Gotisch, Lacquer,
+   Noto Serif SC (simplified Chinese characters only), Playball and Syne Tactile. All are licensed under the SIL Open Font License 1.1 (see the OFL-*.txt files there).
 
 3. Pictures from the games
    The item pictures (mod/giltui/materials/giltui/item_icons.png), the weapon and Discipline

@@ -43,7 +43,7 @@ Interface
 	"Dex"  "Dex"
 	"Take"  "Take"
 	"Read"  "Read"
-	"Lockpick (action)"  "Lockpick"
+	"Lockpick (action)"  "Lockpick (action)"
 	"Lockpick"  "Lockpick"
 	"Unlock"  "Unlock"
 	"Locked"  "Locked"

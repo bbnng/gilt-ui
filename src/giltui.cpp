@@ -1847,7 +1847,7 @@ void sync_menu_buttons(giltui::FrontView& v, float dt) {
             if (!g.menu_buttons_display.empty()) {
                 size_t insert_at = g.menu_buttons_display.size() > 1 ? g.menu_buttons_display.size() - 1 : g.menu_buttons_display.size();
                 for (size_t i = 0; i < g.menu_buttons_display.size(); ++i) {
-                    std::string low = g.menu_buttons_display[i].label;
+                    std::string low = g.menu_buttons_display[i].label + ' ' + g.menu_buttons_display[i].path; // BTN_OPTIONS in every language
                     for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                     if (low.find("option") != std::string::npos) {
                         insert_at = i + 1;

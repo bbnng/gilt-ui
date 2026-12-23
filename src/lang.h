@@ -34,6 +34,7 @@ void load_texts(const std::string& code, const std::string& english, const std::
 
 // What a language file calls itself ("Deutsch"), empty if it does not say.
 std::string name_in(const std::string& file);
+bool valid_name(const std::string& s); // a language's file name without .txt: letters, digits, _ and -
 
 const std::string& code();        // "english", "german", ...
 uint32_t generation();            // counts up whenever the texts change
@@ -49,6 +50,7 @@ void trim_cache();
 
 std::string upper(const std::string& s);
 std::string lower(const std::string& s);
+std::string search_key(const std::string& s); // small letters for searching: Turkish i with and without a dot are one
 // "Quest" -> "Q U E S T", translated and in capitals. Chinese characters stay together.
 std::string tracked(const std::string& s);
 // Bytes of a game file or of the game's memory as UTF-8 (translated games use the old Windows code pages).

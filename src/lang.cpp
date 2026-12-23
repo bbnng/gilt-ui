@@ -278,6 +278,11 @@ bool read(const BLSE_HostAPI* host, const char* path, std::string& out) {
     std::vector<char> buf(512 * 1024);
     size_t size = 0;
     if (!host->read_file(host->context, path, buf.data(), buf.size(), &size)) return false;
+    if (size > buf.size() && size <= 4u * 1024 * 1024) { // as much as BLSE reads
+        buf.resize(size);
+        if (!host->read_file(host->context, path, buf.data(), buf.size(), &size)) return false;
+    }
+    if (size > buf.size() && host->log) host->log((std::string("GiltUI: ") + path + " is too large, its end is missing").c_str());
     out.assign(buf.data(), std::min(size, buf.size()));
     return true;
 }
@@ -290,12 +295,6 @@ unsigned page_of(const std::string& language) {
     return 1252;
 }
 
-bool valid_name(const std::string& s) {
-    if (s.empty() || s.size() > 32) return false;
-    for (const char c : s)
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return false;
-    return true;
-}
 
 } // namespace
 
@@ -401,11 +400,11 @@ void read_game_names(const std::string& strings_raw, const std::string& stats_ra
     static const char* const kClans[] = {"", "Brujah", "Gangrel", "Malkavian", "Nosferatu", "Toreador", "Tremere", "Ventrue"};
     const auto clans = name_list(strings, "ClanStrs");
     for (size_t i = 1; i < clans.size() && i < 8; ++i)
-        if (!bare(clans[i]).empty()) st.clans[lower(bare(clans[i]))] = kClans[i];
+        if (!bare(clans[i]).empty()) st.clans[search_key(bare(clans[i]))] = kClans[i];
     // Places in the list: 27, 28 effects; 63, 64 Obfuscate's timer. "123" stands for texts the game does not use.
     const auto lines = name_list(strings, "Infobar_Strings");
     for (size_t i = 0; i < lines.size(); ++i) {
-        const std::string s = lower(bare(lines[i]));
+        const std::string s = search_key(bare(lines[i]));
         if (s.size() >= 6 && !(i >= 30 && i <= 41)) st.notices.push_back({s, i == 27 || i == 28 || i == 63 || i == 64 ? 1 : 2});
     }
     std::string name;
@@ -430,7 +429,7 @@ void read_game_names(const std::string& strings_raw, const std::string& stats_ra
 std::string english_clan(const std::string& name) {
     const std::string s = bare(name);
     if (st.clans.empty()) return s;
-    const auto it = st.clans.find(lower(s));
+    const auto it = st.clans.find(search_key(s));
     return it != st.clans.end() ? it->second : s;
 }
 
@@ -441,7 +440,7 @@ std::string game_stat(const std::string& internal_name) {
 
 int notice_kind(const std::string& line) {
     if (st.notices.empty()) return 0;
-    const std::string s = lower(line);
+    const std::string s = search_key(line);
     for (const auto& n : st.notices) if (s.compare(0, n.first.size(), n.first) == 0) return n.second;
     return 0;
 }
@@ -510,10 +509,23 @@ bool load(const BLSE_HostAPI* host, const std::string& wanted) {
     return true;
 }
 
+bool valid_name(const std::string& s) {
+    if (s.empty() || s.size() > 32) return false;
+    for (const char c : s)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') return false;
+    return true;
+}
+
 std::string name_in(const std::string& file) {
     // Language { "name" "Deutsch" }, near the top.
     const std::string head = file.substr(0, 4096);
     size_t at = head.find("\"name\"");
+    while (at != std::string::npos) { // not one in a comment
+        const size_t line = head.rfind('\n', at) + 1; // npos + 1 is 0
+        const size_t comment = head.find("//", line);
+        if (comment == std::string::npos || comment > at) break;
+        at = head.find("\"name\"", at + 6);
+    }
     if (at == std::string::npos) return "";
     at = head.find('"', at + 6);
     const size_t end = at == std::string::npos ? at : head.find_first_of("\"\r\n", at + 1);
@@ -577,7 +589,18 @@ std::string upper(const std::string& s) {
 }
 
 std::string lower(const std::string& s) {
+    // Turkish: I becomes the i without a dot, and the I with a dot becomes i.
+    if (st.code == "turkish") return map_case(from_game(s), LCMAP_LOWERCASE | LCMAP_LINGUISTIC_CASING, L"tr-TR");
     return is_ascii(s.c_str()) ? ascii_lower(s) : map_case(from_game(s), LCMAP_LOWERCASE, L"");
+}
+
+std::string search_key(const std::string& s) {
+    if (is_ascii(s.c_str())) return ascii_lower(s);
+    std::string out = from_game(s);
+    // All four Turkish i's are the same letter here: item names can be English while the player types Turkish.
+    for (const char* i : {"\xC4\xB0", "\xC4\xB1"})
+        for (size_t at = 0; (at = out.find(i, at)) != std::string::npos; ++at) out.replace(at, 2, "i");
+    return map_case(out, LCMAP_LOWERCASE, L"");
 }
 
 std::string tracked(const std::string& text) {

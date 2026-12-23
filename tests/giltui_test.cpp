@@ -5404,6 +5404,12 @@ void test_languages() {
             CHECK(ok);
         }
     }
+    // Turkish: I and i are two letters each, but not for a search
+    lang::load_texts("turkish", english, language_file("turkish"));
+    CHECK(lang::lower("\xC4\xB0SMET I\xC5\x9EIK") == "ismet \xC4\xB1\xC5\x9F\xC4\xB1k");
+    CHECK(lang::search_key("\xC4\xB0\xC4\x9Fne") == "i\xC4\x9Fne" && lang::search_key("I\xC5\x9F\xC4\xB1k") == lang::search_key("\xC4\xB1\xC5\x9FIK"));
+    CHECK(lang::search_key("ITEM") == "item");
+    CHECK(lang::name_in("// \"name\" \"Example\"\nLanguage\n{\n\t\"name\"  \"Dansk\"\n}\n") == "Dansk");
     lang::load_texts("english", english, "");
     CHECK(lang::tr("Quest") == std::string("Quest"));
 }
@@ -5429,7 +5435,14 @@ void test_mcm_mod_folders() {
     write("blse/mods/runner/mcm.json",
           "{ \"name\": \"Runner\", \"live\": true, \"ini\": \"runner.ini\", \"pages\": [ { \"name\": \"General\", \"controls\": ["
           "{ \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"a\" }, { \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"b\", \"python_var\": \"runner.B\" },"
-          "{ \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"c\", \"live\": false } ] } ] }");
+          "{ \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"c\", \"live\": false },"
+          "{ \"type\": \"toggle\", \"section\": \"Main\", \"key\": \"d\", \"python_var\": \"G.D\" } ] } ] }");
+    write("blse/scripts/single.py", "SPEED = 2\n");
+    write("blse/scripts/single.mcm.json", "{ \"name\": \"Single\", \"pages\": [ { \"name\": \"General\", \"controls\": ["
+          "{ \"type\": \"slider\", \"section\": \"Main\", \"key\": \"speed\", \"min\": 1, \"max\": 9, \"python_var\": \"single.SPEED\" } ] } ] }");
+    write("blse/config/mcm_python_overrides.ini", "[single]\nSPEED = 4\n");
+    write("blse/mods/more/vdata/giltui/languages/my notes.txt", "Language\n{\n\t\"name\"  \"Notes\"\n}\n");
+    write("blse/mods/more/vdata/giltui/languages/readme.txt", "How to install.\n");
     write("blse/mods/runner/runner.ini", "[Main]\na = 0\n");
     write("blse/mods/runner/blse/scripts/runner.py", "def on_mcm_change(key, value):\n    pass\n");
     const auto mods = giltui::mcm_scan_loader_dir(root.wstring(), nullptr);
@@ -5445,12 +5458,25 @@ void test_mcm_mod_folders() {
         } else if (m.id == "runner") {
             ++found;
             const auto& c = m.pages.at(0).controls;
-            CHECK(c.size() == 3 && c[0].value == "0" && c[0].live && c[0].python_code.find("on_mcm_change('{key}', {py_value})") != std::string::npos);
+            CHECK(c.size() == 4 && c[0].value == "0" && c[0].live && c[0].python_code.find("on_mcm_change('{key}', {py_value})") != std::string::npos);
             CHECK(c[1].python_code.empty() && c[1].live); // its python_var calls the function already
-            CHECK(!c[2].live);
+            CHECK(!c[2].live && c[2].python_code.empty()); // waits for a restart
+            CHECK(c[3].live && !c[3].python_code.empty()); // a variable of G calls no function by itself
+        } else if (m.id == "single") {
+            ++found;
+            const auto& c = m.pages.at(0).controls.at(0);
+            CHECK(c.value == "4"); // kept under the variable's name, not the page's
+            giltui::McmControl changed = c;
+            changed.value = "7";
+            CHECK(giltui::mcm_save_control(m, changed));
+            std::string kept;
+            CHECK(giltui::mcm_read_text_file((root / "blse/config/mcm_python_overrides.ini").wstring(), kept));
+            CHECK(kept.find("[Main]") == std::string::npos);
+            const std::string script = giltui::mcm_build_python_overrides_script(kept);
+            CHECK(script.find("'single'") != std::string::npos && script.find("'SPEED', 7") != std::string::npos);
         }
     }
-    CHECK(found == 2);
+    CHECK(found == 3);
     fs::remove_all(root);
 
     // The example in the README is a page as described there.

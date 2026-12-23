@@ -37,7 +37,7 @@ constexpr int kQuickLootVisibleRows = 7;
 constexpr float kEmptiedMashSeconds = 0.8f;  // E pressed again this soon on a container just emptied is ignored
 constexpr float kBarterSpinDegPerSec = 7.0f;
 
-std::string lower_copy(const std::string& s) { return lang::lower(s); }
+std::string lower_copy(const std::string& s) { return lang::search_key(s); }
 
 // In the player's language and in capitals, for titles.
 std::string upper_copy(const std::string& s) { return lang::upper(lang::tr(s)); }

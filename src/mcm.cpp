@@ -885,6 +885,28 @@ std::string mcm_build_python_var_snippet(const std::string& python_var, const st
            "    pass\n";
 }
 
+// Settings of mods without an .ini are kept in mcm_python_overrides.ini, which is replayed at the start as
+// [module] variable = value: under the names in python_var, whatever section and key the page gives them.
+// (Not variables of G: those are saved with the game.)
+static bool python_override_name(const McmControl& c, std::string& module, std::string& variable) {
+    const size_t dot = c.python_var.find('.');
+    if (dot == std::string::npos) return false;
+    module = c.python_var.substr(0, dot);
+    variable = c.python_var.substr(dot + 1);
+    return module != "G" && valid_py_ident(module) && valid_py_ident(variable);
+}
+static bool is_python_overrides(const std::wstring& path) {
+    static const wchar_t kName[] = L"mcm_python_overrides.ini";
+    const size_t n = std::size(kName) - 1;
+    return path.size() >= n && _wcsicmp(path.c_str() + path.size() - n, kName) == 0;
+}
+void mcm_read_python_overrides(McmMod& mod, const std::string& overrides_ini_text) {
+    std::string module, variable, v;
+    for (auto& page : mod.pages)
+        for (auto& c : page.controls)
+            if (c.ini_file.empty() && python_override_name(c, module, variable) && mcm_read_ini_value(overrides_ini_text, module, variable, v)) c.value = v;
+}
+
 std::string mcm_build_python_overrides_script(const std::string& overrides_ini_text) {
     if (overrides_ini_text.empty()) return {};
     std::string script;
@@ -1490,8 +1512,9 @@ static void add_found_languages(const std::wstring& mods_dir, const std::unorder
             bool known = false;
             for (const auto& c : setting->choices) known = known || ieq(c, code);
             std::string text;
-            if (known || !read_text_file(dir + lf.cFileName, text)) continue;
+            if (known || !lang::valid_name(code) || !read_text_file(dir + lf.cFileName, text)) continue;
             const std::string name = lang::name_in(text);
+            if (name.empty() && text.find('{') == std::string::npos) continue; // no language file (a readme)
             setting->choices.push_back(code);
             setting->choice_labels.push_back(name.empty() ? prettify_mod_id(code) : name);
         } while (FindNextFileW(l, &lf));
@@ -1613,6 +1636,7 @@ std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
                     ini_text = py_ovr_text;
                 }
                 loaded = mcm_parse_schema_json(schema_text, ini_text, m);
+                if (loaded && m.ini_path == py_ovr_path) mcm_read_python_overrides(m, py_ovr_text);
             }
             if (!loaded && !ini_text.empty()) {
                 loaded = mcm_parse_ini_auto(ini_text, m);
@@ -1662,7 +1686,9 @@ std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
                             for (auto& c : pg.controls) {
                                 if (c.kind == McmKind::Header || c.kind == McmKind::Action) continue;
                                 c.live = !c.restart;
-                                if (!py_hook.empty() && c.python_code.empty() && c.python_var.empty()) c.python_code = py_hook; // python_var calls it too
+                                // Not for a setting that waits for a restart. A variable of a script calls the function already, one of G does not.
+                                const bool calls_it = !c.python_var.empty() && c.python_var.compare(0, 2, "G.") != 0;
+                                if (c.live && !py_hook.empty() && c.python_code.empty() && !calls_it) c.python_code = py_hook;
                             }
                         }
                     }
@@ -1758,6 +1784,7 @@ std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
             std::string schema_text;
             if (read_text_file(py_dir + fn.substr(0, fn.size() - 3) + L".mcm.json", schema_text)) {
                 loaded = mcm_parse_schema_json(schema_text, py_ovr_text, m);
+                if (loaded) mcm_read_python_overrides(m, py_ovr_text);
             }
             if (!loaded) {
                 std::string py_src;
@@ -1851,6 +1878,7 @@ std::vector<McmMod> mcm_scan_loader_dir(const std::wstring& loader_dir,
                         if (mcm_read_ini_value(ini_text, c.section, c.key, sv)) c.value = sv;
                     }
                 }
+                if (copy.ini_path == py_ovr_path) mcm_read_python_overrides(copy, ini_text);
             }
             bool replaced = false;
             for (auto& existing : mods) {
@@ -2005,12 +2033,18 @@ void McmScreen::rebuild_page_layout() {
     content_max_scroll_ = std::max(0.0f, max_y - kBodyH);
 }
 
-void McmScreen::apply_control(McmMod& mod, McmControl& ctrl, bool is_action) {
-    bool saved = false;
-    const std::wstring& target_ini = !ctrl.ini_path.empty() ? ctrl.ini_path : mod.ini_path;
-    if (!is_action && !target_ini.empty() && !ctrl.section.empty() && !ctrl.key.empty()) {
-        saved = mcm_write_ini_file(target_ini, ctrl.section, ctrl.key, ctrl.value);
+bool mcm_save_control(const McmMod& mod, const McmControl& ctrl) {
+    const std::wstring& ini = !ctrl.ini_path.empty() ? ctrl.ini_path : mod.ini_path;
+    std::string section = ctrl.section, key = ctrl.key, module, variable;
+    if (is_python_overrides(ini) && python_override_name(ctrl, module, variable)) {
+        section = module;
+        key = variable;
     }
+    return !ini.empty() && !section.empty() && !key.empty() && mcm_write_ini_file(ini, section, key, ctrl.value);
+}
+
+void McmScreen::apply_control(McmMod& mod, McmControl& ctrl, bool is_action) {
+    const bool saved = !is_action && mcm_save_control(mod, ctrl);
     if (on_apply_) {
         on_apply_({&mod, &ctrl, is_action, saved});
     } else if (is_action) {
@@ -2508,7 +2542,7 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
 
                     std::snprintf(id, sizeof(id), "mcm.c%d.v", ci);
                     canvas.text(id, shown.c_str(), mf.x(cx0 + kColW - 100.0f), mf.y(mid_y),
-                                mul_alpha(hot ? kGiltHi : kBone, a), mf.font(13.5f), caps_face_, 700, 0, 1, 1,
+                                mul_alpha(hot ? kGiltHi : kBone, a), fit_px(canvas, mf, shown.c_str(), 13.5f, caps_face_, 700, 136.0f), caps_face_, 700, 0, 1, 1,
                                 kZMcm + 7, 0.0f, 1.0f, true, pane_clip);
                 } else if (c.kind == McmKind::Hotkey) {
                     const bool is_cap = (capturing_ctrl_ == ci);
@@ -2609,7 +2643,8 @@ void McmScreen::draw(UiCanvas& canvas, float dt, float mouse_x, float mouse_y, b
         constexpr float kFootW = 1220.0f, kFootMax = 2.0f * kFootW - 160.0f; // less what wrapping leaves empty
         const int foot_px = mf.font(16.5f);
         float foot_w = text_w_ref(canvas, mf, foot_main.c_str(), foot_px, text_face_, 400);
-        for (size_t cap = foot_main.size(); foot_w > kFootMax && cap > 40;) {
+        const auto is_start = [](char ch) { return (ch & 0xC0) != 0x80; }; // of a character
+        for (size_t cap = static_cast<size_t>(std::count_if(foot_main.begin(), foot_main.end(), is_start)); foot_w > kFootMax && cap > 40;) {
             cap = std::min(cap - 1, static_cast<size_t>(static_cast<float>(cap) * kFootMax / foot_w));
             foot_main = truncate_str(foot_main, cap);
             foot_w = text_w_ref(canvas, mf, foot_main.c_str(), foot_px, text_face_, 400);
